@@ -1133,7 +1133,19 @@ class GeminiRepository(private val context: Context) {
                         if (resp.code == 429) throw RateLimitException()
                         if (resp.code == 503) throw ServiceOverloadedException()
                         if (resp.code == 401 || resp.code == 403) {
-                            throw IllegalStateException("مفتاح ElevenLabs مش شغال — اتأكد من نسخه صح من الإعدادات.")
+                            // (Build 47: رد ElevenLabs الحقيقي بيفرّق بين 3 حاجات التطبيق كان بيخلطهم في رسالة واحدة —
+                            // "المفتاح مش شغال": المفتاح غلط فعلاً (invalid_api_key)، أو الرصيد خلص (quota_exceeded —
+                            // وده بيرجع 401 مش 402)، أو المفتاح ناقصه صلاحية توليد الصوت (insufficient_permissions —
+                            // مفاتيح ElevenLabs مقيّدة افتراضيًا). الاختبار في الإعدادات بيشوف المفتاح موجود بس (GET /v1/user)،
+                            // فممكن يقول "شغال" والتوليد يفشل — الرسالة هنا بقت بتقول السبب الحقيقي.)
+                            val detail = okHttpErrorDetail(resp)
+                            if (detail.contains("quota_exceeded")) {
+                                throw CreditExhaustedException("رصيد ElevenLabs خلص — بييجي ١٠ آلاف نقطة جديدة كل شهر.")
+                            }
+                            if (detail.contains("insufficient_permissions")) {
+                                throw IllegalStateException("مفتاح ElevenLabs ناقصه صلاحية توليد الصوت — فعّلها من elevenlabs.io ← Developers ← API Keys.")
+                            }
+                            throw IllegalStateException("مفتاح ElevenLabs مش شغال — اتأكد من نسخه صح من الإعدادات. (رد ElevenLabs: $detail)")
                         }
                         if (resp.code == 402) {
                             throw CreditExhaustedException("رصيد ElevenLabs المجاني خلص — بييجي ١٠ آلاف نقطة جديدة كل شهر.")
