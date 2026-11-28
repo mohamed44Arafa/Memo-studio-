@@ -127,7 +127,10 @@ class GeminiRepository(private val context: Context) {
         const val ELEVENLABS_FEMALE_VOICE = "21m00Tcm4TlvDq8ikWAM"
         const val CARTESIA_TTS_URL = "https://api.cartesia.ai/tts/bytes"
         const val CARTESIA_TTS_MODEL = "sonic-3.6"
-        const val CARTESIA_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"
+        // (Build 48: صوت Cartesia كان صوت واحد ثابت — Skylar (ست) — مهما كان النوع المختار،
+        // فأي توليد من Cartesia كان بيطلع بصوت ست حتى لو مختار "راجل". بقى صوتين: Daniel للراجل وSkylar للست.)
+        const val CARTESIA_FEMALE_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4" // Skylar — ست
+        const val CARTESIA_MALE_VOICE = "47c38ca4-5f35-497b-b1a3-415245fb35e1" // Daniel — راجل
         const val GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
         const val DEEPGRAM_PROJECTS_URL = "https://api.deepgram.com/v1/projects"
         const val ELEVENLABS_USER_URL = "https://api.elevenlabs.io/v1/user"
@@ -722,7 +725,7 @@ class GeminiRepository(private val context: Context) {
                         val voiceId = if (gender == "male") ELEVENLABS_MALE_VOICE else ELEVENLABS_FEMALE_VOICE
                         speakChunkWithElevenLabs(chunk, voiceId, elevenLabsApiKey, style)
                     }
-                    "cartesia" -> speakChunkWithCartesia(chunk, cartesiaApiKey)
+                    "cartesia" -> speakChunkWithCartesia(chunk, cartesiaApiKey, gender)
                     else -> continue
                 }
                 onProviderSuccess?.invoke(provider)
@@ -1180,12 +1183,12 @@ class GeminiRepository(private val context: Context) {
         return out.toByteArray()
     }
 
-    private suspend fun speakChunkWithCartesia(chunk: String, cartesiaKey: String): ByteArray {
+    private suspend fun speakChunkWithCartesia(chunk: String, cartesiaKey: String, gender: String = "female"): ByteArray {
         val json = gson.toJson(
             mapOf(
                 "model_id" to CARTESIA_TTS_MODEL,
                 "transcript" to chunk,
-                "voice" to CARTESIA_VOICE,
+                "voice" to (if (gender == "male") CARTESIA_MALE_VOICE else CARTESIA_FEMALE_VOICE),
                 "output_format" to mapOf(
                     "container" to "raw",
                     "encoding" to "pcm_s16le",

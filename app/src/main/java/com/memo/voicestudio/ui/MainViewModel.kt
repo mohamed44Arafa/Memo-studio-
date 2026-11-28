@@ -221,6 +221,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (value == voiceName) return
         voiceName = value
         settings.voiceName = value
+        // (Build 48: الصوت والنوع مينفعش يختلفوا — القايمة فيها الـ 30 صوت مختلطين، فكان ممكن تختار "راجل"
+        // وبعدها تختار صوت ست من القايمة (زي Sulafat) فيطلع الصوت ست. دلوقتي اختيار الصوت بيظبط النوع
+        // تلقائي: صوت راجل معروف ← النوع "راجل"، صوت ست معروف ← النوع "ست"، فمزودات البديل كمان تختار الصح.)
+        if (value in GeminiRepository.MALE_VOICES) {
+            gender = "male"
+            settings.gender = "male"
+        } else if (value in GeminiRepository.FEMALE_VOICES) {
+            gender = "female"
+            settings.gender = "female"
+        }
         // (Build 46: تغيير الصوت بيلغي "آخر مزوّد شغال" — عشان التوليد الجاي يبدأ بـ Gemini الأول،
         // وهو المزوّد الوحيد اللي فيه الـ 30 صوت؛ غير كده الصوت المختار مبيتسمعش لو البديل هو اللي شغال.)
         settings.lastWorkingVoiceProvider = ""
