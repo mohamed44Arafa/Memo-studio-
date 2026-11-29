@@ -111,7 +111,7 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
         Text("أو من لينك يوتيوب:", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "الصق لينك فيديو يوتيوب، والتطبيق يجيب نص الفيديو من الكابشن من غير ما تحمّل الفيديو. (لازم الفيديو يكون فيه كابشن).",
+            "الصق لينك فيديو يوتيوب، والتطبيق يجيب نص الفيديو من الكابشن من غير ما تحمّل الفيديو. (لو مفيهوش كابشن، التطبيق هيسمّعه بـ Gemini — لازم الفيديو يكون عام).",
             fontSize = 16.sp
         )
         Spacer(Modifier.height(8.dp))

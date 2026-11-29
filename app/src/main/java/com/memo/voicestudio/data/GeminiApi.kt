@@ -62,7 +62,9 @@ data class InlineData(
 data class GenerationConfig(
     val responseModalities: List<String>? = null,
     val responseMimeType: String? = null,
-    val speechConfig: SpeechConfig? = null
+    val speechConfig: SpeechConfig? = null,
+    // (Build 49: سقف الرد — التفريغ الحرفي لفيديو طويل بيعدي الـ 8192 الافتراضية، فبنعليه لـ 32768.)
+    val maxOutputTokens: Int? = null
 )
 
 data class SpeechConfig(

@@ -516,9 +516,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * يجيب نص فيديو يوتيوب من اللينك (الكابشن/الترجمة) من غير تحميل الفيديو.
+     * يجيب نص فيديو يوتيوب من اللينك من غير تحميل الفيديو: الأول من الكابشن،
+     * ولو الفيديو مفيهوش كابشن، Gemini بيسمع الفيديو نفسه من اللينك (Build 49 — لازم مفتاح Gemini والفيديو يكون عام).
      * النتيجة بتتحط في نفس مكان نتيجة التفريغ، فزرار "ابعته للنطق" بيشتغل عليها عادي.
-     * لو الفيديو مفيهوش كابشن، الرسالة بتقول كده بوضوح (والخطوة الجاية: Gemini يسمع الفيديو نفسه).
      */
     fun transcribeFromLink(url: String) {
         if (isTranscribing) return
@@ -537,12 +537,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isTranscribing = true
         linkJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val text = YouTubeCaptions.fetchCaptions(videoId)
+                var fromListening = false
+                val text = try {
+                    YouTubeCaptions.fetchCaptions(videoId)
+                } catch (e: YouTubeCaptions.NoCaptionsException) {
+                    // (Build 49: الفيديو مفيهوش كابشن — Gemini يسمع الفيديو نفسه من اللينك، من غير تحميل ومن غير كابشن.)
+                    if (apiKey.isBlank()) throw e
+                    withContext(Dispatchers.Main) {
+                        transStatus = "الفيديو ده مفيهوش كابشن — هسمعه بـ Gemini…"
+                    }
+                    fromListening = true
+                    repo.transcribeYouTubeByListening("https://www.youtube.com/watch?v=$videoId", apiKey.trim())
+                }
                 TranscriptionStore.saveResult(getApplication(), text)
                 withContext(Dispatchers.Main) {
                     transResult = text
                     sharedText = text
-                    transStatus = "خلص التفريغ ✔ (من كابشن الفيديو)"
+                    transStatus = if (fromListening) "خلص التفريغ ✔ (من الاستماع للفيديو)" else "خلص التفريغ ✔ (من كابشن الفيديو)"
                     isTranscribing = false
                     // نص جديد غير محفوظ — الحفظ القديم كان للنص اللي قبله.
                     isTranscriptionSaved = false

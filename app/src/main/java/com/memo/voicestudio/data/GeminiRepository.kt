@@ -79,6 +79,14 @@ class GeminiRepository(private val context: Context) {
         .writeTimeout(600, TimeUnit.SECONDS)
         .build()
 
+    // (Build 49: عميل منفصل لاستماع Gemini لفيديو يوتيوب — الفيديو الطويل ممكن ياخد دقايق في المعالجة،
+    // فمهلة القراءة هنا 300 ثانية مش 120 زي باقي الطلبات.)
+    private val listenHttp = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
     private val api: GeminiApi = Retrofit.Builder()
         .baseUrl("https://generativelanguage.googleapis.com/")
         .client(http)
@@ -492,6 +500,60 @@ class GeminiRepository(private val context: Context) {
             throw IllegalStateException("الخدمة رجّعت نص فاضي — جرّب تاني أو قسّم الملف.")
         }
         return text
+    }
+
+    /**
+     * يفرّغ فيديو يوتيوب من غير كابشن — Gemini بيسمع الفيديو نفسه من اللينك (لازم يكون عام، لحد 90 دقيقة تقريبًا).
+     * بيستخدم generateContent مع fileData فيه لينك اليوتيوب، من غير تحميل الفيديو وبدون كابشن.
+     * بيرمي IllegalStateException برسالة عربية جاهزة للعرض لو فشل (مشغول / مش متاح / مقدرش يفرّغه).
+     */
+    suspend fun transcribeYouTubeByListening(videoUrl: String, apiKey: String): String {
+        val json = gson.toJson(
+            GenerateRequest(
+                contents = listOf(
+                    Content(
+                        parts = listOf(
+                            Part(fileData = FileData("video/mp4", videoUrl)),
+                            Part(text = "فرّغ كل الكلام اللي اتقال في الفيديو ده حرفيًا بنفس اللغة اللي اتقالت بيها، من غير تلخيص أو إضافة أو ترجمة، واكتب النص بس من غير أي كلام تاني.")
+                        )
+                    )
+                ),
+                generationConfig = GenerationConfig(maxOutputTokens = 32768)
+            )
+        )
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
+            .post(json.toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            return withTimeout(300_000) {
+                withContext(Dispatchers.IO) {
+                    listenHttp.newCall(request).executeCancellable().use { resp ->
+                        if (resp.code == 429 || resp.code == 503) {
+                            throw IllegalStateException("Gemini مشغول دلوقتي — جرّب تاني بعد شوية.")
+                        }
+                        if (resp.code == 400) {
+                            throw IllegalStateException("الفيديو ده مش متاح للاستماع — اتأكد إنه فيديو عام ولينكه صح.")
+                        }
+                        if (!resp.isSuccessful) {
+                            throwServiceError("خطأ من Gemini", resp.code, okHttpErrorDetail(resp))
+                        }
+                        val bodyString = resp.body?.string()
+                            ?: throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — جرّب فيديو تاني.")
+                        val text = gson.fromJson(bodyString, GenerateResponse::class.java)
+                            .candidates?.firstOrNull()?.content?.parts
+                            ?.mapNotNull { it.text }
+                            ?.joinToString("")?.trim().orEmpty()
+                        if (text.isBlank()) {
+                            throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — ممكن يكون محمي أو من غير صوت. جرّب فيديو تاني.")
+                        }
+                        text
+                    }
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            throw IllegalStateException("الفيديو طويل وGemini لسه بيسمعه — جرّب فيديو أقصر أو جرّب تاني بعد شوية.")
+        }
     }
 
     /** يقرأ رسالة الخطأ الحقيقية من رد الخدمة (أول 300 حرف) عشان تظهر للمستخدم. */
