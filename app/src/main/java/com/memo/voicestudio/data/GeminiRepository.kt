@@ -775,9 +775,10 @@ class GeminiRepository(private val context: Context) {
                 onProvider?.invoke(provider)
                 val bytes = when (provider) {
                     "gemini" -> {
-                        // لو Gemini هو المزود الوحيد المتاح، نعيد المحاولة مرة بعد 65 ثانية (السلوك الحالي).
-                        if (order.size == 1) speakChunkWithRetry(chunk, voiceName, languageCode, style, apiKey)
-                        else speakChunk(chunk, voiceName, languageCode, style, apiKey)
+                        // (Build 51: بنعيد المحاولة مرة بعد 65 ثانية حتى لو فيه بدلاء — لما Gemini يرد 429
+                        // (ليمت الدقيقة) الاستنى 65 ثانية غالبًا بيكفي والطلب التاني بينجح، بدل ما نقع فورًا
+                        // على بدلاء رصيدهم خلص. قبل كده إعادة المحاولة كانت بس لما Gemini هو المزود الوحيد.)
+                        speakChunkWithRetry(chunk, voiceName, languageCode, style, apiKey)
                     }
                     "azure" -> {
                         val azureVoice = if (gender == "male") AZURE_EG_MALE_VOICE else AZURE_EG_FEMALE_VOICE
@@ -895,9 +896,8 @@ class GeminiRepository(private val context: Context) {
                 onProvider?.invoke(provider)
                 return when (provider) {
                     "gemini" -> {
-                        // لو Gemini هو المزود الوحيد المتاح، نعيد المحاولة مرة بعد 65 ثانية (السلوك الحالي).
-                        if (order.size == 1) speakPodcastChunkWithRetry(chunk, languageCode, apiKey)
-                        else speakPodcastChunk(chunk, languageCode, apiKey)
+                        // (Build 51: نفس إعادة المحاولة بعد 65 ثانية زي الصوت العادي — شوف التعليق هناك.)
+                        speakPodcastChunkWithRetry(chunk, languageCode, apiKey)
                     }
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey)
@@ -1366,9 +1366,12 @@ class GeminiRepository(private val context: Context) {
         // مبيتقطعش بزرار "إيقاف" ومبيتبدلش للبديل لو Gemini علّق من غير رد — فالتطبيق
         // كان بيستنى لحد 120 ثانية على الفاضي. دلوقتي بنستخدم نفس الطريق القابل
         // للإلغاء اللي بيستخدمه باقي المزودين (Build 30)، ولو Gemini مردّش خلال
-        // 40 ثانية بنعتبره فشل وبنبدّل تلقائيًا للمزوّد اللي بعده.
+        // 90 ثانية بنعتبره فشل وبنبدّل تلقائيًا للمزوّد اللي بعده.
+        // (Build 51: كانت 40 ثانية، لكن فيديو ميمو في 2026-11-29 بيّن إن Gemini بيعلّق
+        // أكتر من 40 ثانية على كل مقطع (0 من 20 في 45 ثانية) والبدلاء رصيدهم خلص،
+        // فالتبديل السريع بقى معناه فشل مؤكد — 90 ثانية بتدي المقطع البطيء فرصة يخلص.)
         try {
-            return withTimeout(40_000) {
+            return withTimeout(90_000) {
                 withContext(Dispatchers.IO) {
                     http.newCall(request).executeCancellable().use { resp ->
                         if (resp.code == 429) throw RateLimitException()
@@ -1387,7 +1390,7 @@ class GeminiRepository(private val context: Context) {
                 }
             }
         } catch (e: TimeoutCancellationException) {
-            throw ProviderFailureException("Gemini مردّش خلال 40 ثانية — بنكمّل مع البديل…")
+            throw ProviderFailureException("Gemini مردّش خلال 90 ثانية — بنكمّل مع البديل…")
         }
     }
 
