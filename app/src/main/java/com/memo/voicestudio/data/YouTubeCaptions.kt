@@ -41,7 +41,10 @@ object YouTubeCaptions {
         .build()
 
     // مفتاح عميل ANDROID العام (مضمّن في تطبيق يوتيوب، وبتستخدمه أدوات مفتوحة المصدر).
+    // (Build 50: إصدار العميل 20.10.38 اتحجب من يوتيوب — الرد كان "Sign in to confirm you're not a bot"
+    // ومن غير أي ترجمات. الإصدار 21.30.36 اتأكد إنه شغال في 2026-11-29 — لو يوتيوب حجبه تاني لازم يتحدّث.)
     private const val INNERTUBE_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+    private const val INNERTUBE_CLIENT_VERSION = "21.30.36"
 
     /** يطلع معرّف الفيديو (11 حرف) من أي شكل لينك يوتيوب شائع، أو من المعرّف نفسه. */
     fun extractVideoId(rawUrl: String): String? {
@@ -78,11 +81,11 @@ object YouTubeCaptions {
     /** الطريقة الأساسية: InnerTube player ثم رابط الترجمة بصيغة JSON. */
     private suspend fun fetchViaInnerTube(videoId: String): String {
         val body = """
-            {"context":{"client":{"clientName":"ANDROID","clientVersion":"20.10.38","androidSdkVersion":33}},"videoId":"$videoId"}
+            {"context":{"client":{"clientName":"ANDROID","clientVersion":"$INNERTUBE_CLIENT_VERSION","androidSdkVersion":33}},"videoId":"$videoId"}
         """.trimIndent().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/player?key=$INNERTUBE_KEY")
-            .header("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 13)")
+            .header("User-Agent", "com.google.android.youtube/$INNERTUBE_CLIENT_VERSION (Linux; U; Android 13)")
             .post(body)
             .build()
         val response = http.newCall(request).executeCancellable()
@@ -112,8 +115,15 @@ object YouTubeCaptions {
             ?: list.firstOrNull { it.lang == "en" }
             ?: list.firstOrNull()
             ?: throw NoCaptionsException()
-        val sep = if (track.baseUrl.contains("?")) "&" else "?"
-        val json = get(track.baseUrl + sep + "fmt=json3")
+        // (Build 50: رابط الترجمة بييجي أصلاً بصيغة fmt=srv3، ولو ضفنا fmt=json3 جنبه السيرفر
+        // بياخد الأولى (XML) فالبارسر يفشل — فلازم نستبدل الصيغة مش نضيفها.)
+        val captionUrl = if (track.baseUrl.contains("fmt=")) {
+            track.baseUrl.replace(Regex("fmt=[^&]*"), "fmt=json3")
+        } else {
+            val sep = if (track.baseUrl.contains("?")) "&" else "?"
+            track.baseUrl + sep + "fmt=json3"
+        }
+        val json = get(captionUrl)
         return parseJson3(json)
     }
 
