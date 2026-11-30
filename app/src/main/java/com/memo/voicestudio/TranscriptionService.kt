@@ -83,7 +83,11 @@ data class SpeechState(
     val totalChunks: Int = 0,
     val audioPath: String = "",
     val error: String? = null,
-    val provider: String = ""
+    val provider: String = "",
+    // (Build 52: الاستكمال — فيه توليد ناقص محفوظ يتكمّل.)
+    val hasPartial: Boolean = false,
+    val partialCompleted: Int = 0,
+    val partialTotal: Int = 0
 )
 
 /**
@@ -153,6 +157,7 @@ class TranscriptionService : Service() {
         private const val EXTRA_LANGUAGE_CODE = "language_code"
         private const val EXTRA_STYLE = "style"
         private const val EXTRA_GENDER = "gender"
+        private const val EXTRA_RESUME = "resume"
 
         /** يبدأ التفريغ في الخلفية — الملف لازم يكون جوه cacheDir. */
         fun start(context: Context, file: File, mimeType: String) {
@@ -172,7 +177,8 @@ class TranscriptionService : Service() {
             voiceName: String,
             languageCode: String,
             style: String,
-            gender: String
+            gender: String,
+            resume: Boolean = false
         ) {
             val intent = Intent(context, TranscriptionService::class.java).apply {
                 putExtra(EXTRA_JOB, JOB_SPEECH)
@@ -181,6 +187,7 @@ class TranscriptionService : Service() {
                 putExtra(EXTRA_LANGUAGE_CODE, languageCode)
                 putExtra(EXTRA_STYLE, style)
                 putExtra(EXTRA_GENDER, gender)
+                putExtra(EXTRA_RESUME, resume)
             }
             context.startForegroundService(intent)
         }
@@ -199,6 +206,7 @@ class TranscriptionService : Service() {
     private var speechJob: Job? = null
     private var currentJobKind = JOB_TRANSCRIPTION
     private var currentSpeechKind = "voice"
+    private var currentSpeechResume = false
     private var currentFileName = ""
     private var currentStatus = "بنبدأ…"
     private var currentSegment = 0
@@ -252,6 +260,7 @@ class TranscriptionService : Service() {
             val languageCode = intent.getStringExtra(EXTRA_LANGUAGE_CODE) ?: "ar-EG"
             val style = intent.getStringExtra(EXTRA_STYLE) ?: "normal"
             val gender = intent.getStringExtra(EXTRA_GENDER) ?: "female"
+            currentSpeechResume = intent.getBooleanExtra(EXTRA_RESUME, false)
             currentJobKind = JOB_SPEECH
             currentSpeechKind = if (style == "podcast") "podcast" else "voice"
             currentStatus = "بنبدأ…"
@@ -266,7 +275,7 @@ class TranscriptionService : Service() {
                 SpeechState(running = true, kind = currentSpeechKind, status = "بنبدأ…")
             }
             speechJob = serviceScope.launch {
-                runSpeech(File(path), voiceName, languageCode, style, gender, startId)
+                runSpeech(File(path), voiceName, languageCode, style, gender, startId, currentSpeechResume)
             }
         } else {
             val path = intent?.getStringExtra(EXTRA_FILE_PATH) ?: return START_NOT_STICKY
@@ -348,19 +357,25 @@ class TranscriptionService : Service() {
     }
 
     /** توليد الصوت/البودكاست في الخلفية بنفس `synthesize()` (نفس سلسلة بدائل الصوت). */
-    private suspend fun runSpeech(inputFile: File, voiceName: String, languageCode: String, style: String, gender: String, startId: Int) {
+    private suspend fun runSpeech(inputFile: File, voiceName: String, languageCode: String, style: String, gender: String, startId: Int, resume: Boolean = false) {
         // المفاتيح واختيار المزود اليدوي بيتقروا من الإعدادات هنا، مش بيتبعتوا في الـ Intent.
         val settings = SettingsStore(applicationContext)
         val repo = GeminiRepository(applicationContext)
         val kind = currentSpeechKind
-        val text = try {
+        // (Build 52: الاستكمال — لو دي تكملة، النص والإعدادات من الحالة المحفوظة مش من الـ Intent.)
+        val resumePartial = if (resume) repo.loadSpeechPartial() else null
+        val text = resumePartial?.text ?: try {
             inputFile.readText()
         } catch (e: Exception) {
             ""
         }
+        val effVoiceName = resumePartial?.voiceName?.takeIf { it.isNotBlank() } ?: voiceName
+        val effLanguageCode = resumePartial?.languageCode?.takeIf { it.isNotBlank() } ?: languageCode
+        val effStyle = resumePartial?.style?.takeIf { it.isNotBlank() } ?: style
+        val effGender = resumePartial?.gender?.takeIf { it.isNotBlank() } ?: gender
         try {
             val result = repo.synthesize(
-                text, voiceName, languageCode, style, settings.apiKey.trim(),
+                text, effVoiceName, effLanguageCode, effStyle, settings.apiKey.trim(),
                 onStatus = { status ->
                     currentStatus = status
                     SpeechStore.update { it.copy(status = status) }
@@ -385,7 +400,8 @@ class TranscriptionService : Service() {
                     totalChunks = total
                     SpeechStore.update { it.copy(phase = phase, currentChunk = current, totalChunks = total) }
                     updateNotification()
-                }
+                },
+                resumeState = resumePartial
             )
             result
                 .onSuccess { wav ->
@@ -396,7 +412,8 @@ class TranscriptionService : Service() {
                     SpeechStore.update {
                         it.copy(
                             running = false, status = doneStatus,
-                            audioPath = saved?.absolutePath ?: wav.absolutePath
+                            audioPath = saved?.absolutePath ?: wav.absolutePath,
+                            hasPartial = false, partialCompleted = 0, partialTotal = 0
                         )
                     }
                     finishWithNotification(
@@ -407,14 +424,46 @@ class TranscriptionService : Service() {
                 }
                 .onFailure { error ->
                     val msg = error.message ?: "حصل خطأ"
-                    SpeechStore.update { it.copy(running = false, status = msg, error = msg) }
-                    finishWithNotification("توليد الصوت وقف", msg)
+                    // (Build 52: الاستكمال — لو اتولد جزء قبل الوقفة، احتفظ بيه
+                    // وعرّف المستخدم إنه يقدر يكمّل من نفس المكان.)
+                    val partial = repo.loadSpeechPartial()
+                    if (partial != null) {
+                        val resumeMsg = if (msg.contains("الحد المجاني")) {
+                            "اتولد ${partial.completed} من ${partial.total} — الحد المجاني خلص، بيرجع الساعة 10 الصبح. تقدر تكمّل من مكان ما وقفت ↻"
+                        } else {
+                            "اتولد ${partial.completed} من ${partial.total} — تقدر تكمّل من مكان ما وقفت ↻"
+                        }
+                        SpeechStore.update {
+                            it.copy(
+                                running = false, status = resumeMsg, error = msg,
+                                hasPartial = true, partialCompleted = partial.completed,
+                                partialTotal = partial.total
+                            )
+                        }
+                        finishWithNotification("توليد الصوت وقف", resumeMsg)
+                    } else {
+                        SpeechStore.update { it.copy(running = false, status = msg, error = msg) }
+                        finishWithNotification("توليد الصوت وقف", msg)
+                    }
                     delay(3000)
                 }
         } catch (e: CancellationException) {
             // الإلغاء من زر "إلغاء" — من غير إشعار، السيرفس بيقف على طول.
-            SpeechStore.update {
-                SpeechState(running = false, kind = kind, status = "اتلغى توليد الصوت")
+            // (Build 52: الاستكمال — لو اتولد جزء قبل الإلغاء، يفضل محفوظ للاستكمال.)
+            val partial = try { repo.loadSpeechPartial() } catch (ignored: Exception) { null }
+            if (partial != null) {
+                SpeechStore.update {
+                    SpeechState(
+                        running = false, kind = kind,
+                        status = "اتوقف — اتولد ${partial.completed} من ${partial.total}، تقدر تكمّل ↻",
+                        hasPartial = true, partialCompleted = partial.completed,
+                        partialTotal = partial.total
+                    )
+                }
+            } else {
+                SpeechStore.update {
+                    SpeechState(running = false, kind = kind, status = "اتلغى توليد الصوت")
+                }
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)

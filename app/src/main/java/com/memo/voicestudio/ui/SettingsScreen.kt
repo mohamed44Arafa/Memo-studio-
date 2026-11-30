@@ -426,9 +426,15 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     label = { Text("Cartesia", fontSize = 16.sp) }
                 )
             }
+            // (Build 52: صوت النظام — بديل أخير مجاني وبلا حدود، من غير مفتاح.)
+            FilterChip(
+                selected = viewModel.effectiveVoiceProvider() == "system",
+                onClick = { viewModel.saveVoiceProvider("system") },
+                label = { Text("صوت النظام", fontSize = 16.sp) }
+            )
         }
         Spacer(Modifier.height(4.dp))
-        Text("تلقائي = يجرب Gemini الأول ويبدل لوحده لو خلص أو وقع.", fontSize = 14.sp)
+        Text("تلقائي = يجرب Gemini الأول ويبدل لوحده لو خلص أو وقع، وآخر بديل صوت النظام (مجاني وبلا حدود).", fontSize = 14.sp)
         Spacer(Modifier.height(16.dp))
         Text("قارئ الصور", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))

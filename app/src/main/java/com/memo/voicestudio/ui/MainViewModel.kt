@@ -174,6 +174,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "azure" -> if (azureApiKey.isNotBlank()) "azure" else "auto"
         "elevenlabs" -> if (elevenLabsApiKey.isNotBlank()) "elevenlabs" else "auto"
         "cartesia" -> if (cartesiaApiKey.isNotBlank()) "cartesia" else "auto"
+        // (Build 52: صوت النظام متاح دائمًا — من غير مفتاح.)
+        "system" -> "system"
         else -> "auto"
     }
 
@@ -478,6 +480,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (state.audioPath.isNotBlank()) {
                     audioFile = File(state.audioPath)
                 }
+                hasSpeechPartial = state.hasPartial
+                speechPartialCompleted = state.partialCompleted
+                speechPartialTotal = state.partialTotal
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            }
+        }
+        // (Build 52: الاستكمال — لو توليد صوت وقف في النص والتطبيق اتقفل،
+        // اعرض زرار «كمّل» لما يرجع يفتح.)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val partial = repo.loadSpeechPartial()
+                if (partial != null) {
+                    withContext(Dispatchers.Main) {
+                        hasSpeechPartial = true
+                        speechPartialCompleted = partial.completed
+                        speechPartialTotal = partial.total
+                    }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -684,6 +705,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var speakChunkTotal by mutableStateOf(0)
         private set
+    /** فيه توليد صوت ناقص محفوظ (وقف في النص) — لزرار «كمّل». (Build 52) */
+    var hasSpeechPartial by mutableStateOf(false)
+        private set
+    var speechPartialCompleted by mutableStateOf(0)
+        private set
+    var speechPartialTotal by mutableStateOf(0)
+        private set
     var audioFile by mutableStateOf<File?>(null)
         private set
     var isPlaying by mutableStateOf(false)
@@ -691,11 +719,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var player: MediaPlayer? = null
 
-    fun speak() {
-        val text = speakText.trim()
-        if (text.isBlank()) {
-            speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."
-            return
+    fun speak() = startSpeech(resume = false)
+
+    /** يكمّل توليد صوت وقف في النص — من المقاطع المحفوظة، مش من الأول. (Build 52) */
+    fun resumeSpeech() = startSpeech(resume = true)
+
+    private fun startSpeech(resume: Boolean) {
+        if (!resume) {
+            val text = speakText.trim()
+            if (text.isBlank()) {
+                speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."
+                return
+            }
         }
         // مهمة واحدة في المرة (تفريغ أو صوت) — لو مهمة شغالة، ارفض الجديدة.
         if (TranscriptionStore.state.value.running || SpeechStore.state.value.running) {
@@ -703,6 +738,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
+            // (Build 52: الاستكمال — النص من الحالة المحفوظة، مش من الخانة.)
+            val partial = if (resume) repo.loadSpeechPartial() else null
+            if (resume && partial == null) {
+                withContext(Dispatchers.Main) { speakStatus = "مفيش توليد ناقص تكمّله" }
+                return@launch
+            }
+            val text = partial?.text?.trim().orEmpty().ifBlank { speakText.trim() }
+            if (text.isBlank()) {
+                withContext(Dispatchers.Main) { speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً." }
+                return@launch
+            }
             // النص بيتبعت للسيرفس كملف عشان مفيش حد لحجم الـ Intent.
             val inputFile = File(getApplication<Application>().cacheDir, "speech-input.txt")
             try {
@@ -720,6 +766,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 audioFile = null
                 activeVoiceProvider = ""
                 speakStatus = "بنبدأ…"
+                // (Build 52: الاستكمال — حط النص المحفوظ في الخانة،
+                // وصفّر علامة الناقص عند بدء توليد جديد.)
+                if (resume) speakText = text
+                if (!resume) {
+                    hasSpeechPartial = false
+                    speechPartialCompleted = 0
+                    speechPartialTotal = 0
+                }
                 speakPhase = ""
                 speakChunkCurrent = 0
                 speakChunkTotal = 0
@@ -729,7 +783,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // لو السيرفس مقدرش يبدأ، نرجّع الحالة بدل ما الشاشة تفضل تلف على الفاضي.
                 try {
                     TranscriptionService.startSpeech(
-                        getApplication(), inputFile, voiceName, languageCode(), style, gender
+                        getApplication(), inputFile, voiceName, languageCode(), style, gender, resume
                     )
                 } catch (e: Exception) {
                     isSpeaking = false
@@ -753,6 +807,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         speakChunkTotal = st.totalChunks
                         if (st.provider.isNotBlank()) activeVoiceProvider = st.provider
                         if (st.audioPath.isNotBlank()) audioFile = File(st.audioPath)
+                        hasSpeechPartial = st.hasPartial
+                        speechPartialCompleted = st.partialCompleted
+                        speechPartialTotal = st.partialTotal
                         if (seenRunning && !st.running) break
                         delay(1000)
                     }

@@ -2,6 +2,8 @@ package com.memo.voicestudio.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
@@ -13,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import okhttp3.Call
 import okhttp3.Callback
@@ -29,6 +32,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -151,6 +155,10 @@ class GeminiRepository(private val context: Context) {
         /** أقصى طول لنص طلب الصوت الواحد */
         const val MAX_TTS_CHARS = 2500
 
+        // (Build 52: الاستكمال — ملفات توليد الصوت الناقص في filesDir.)
+        const val PARTIAL_PCM_FILE = "partial-speech.pcm"
+        const val PARTIAL_STATE_FILE = "partial-speech.json"
+
         /** اسم المزوّد للعرض في الواجهة ورسائل الحالة. */
         fun providerDisplayName(provider: String): String = when (provider) {
             "auto" -> "تلقائي"
@@ -160,6 +168,7 @@ class GeminiRepository(private val context: Context) {
             "azure" -> "Azure"
             "elevenlabs" -> "ElevenLabs"
             "cartesia" -> "Cartesia"
+            "system" -> "صوت النظام"
             else -> provider
         }
 
@@ -618,9 +627,10 @@ class GeminiRepository(private val context: Context) {
     // ---------------- تحويل النص إلى صوت ----------------
 
     /**
-     * يشغّل مهمة لكل عنصر بشكل متوازي (3 كحد أقصى في نفس الوقت — احترامًا للحد المجاني)
+     * يشغّل مهمة لكل عنصر (بحد أقصى للتوازي حسب ما يمرره المنادي)
      * مع الحفاظ على ترتيب النتائج زي ترتيب العناصر الأصلية.
      * لو أي مهمة فشلت، باقي مهام نفس الدفعة بتتلغي والخطأ بيطلع زي السلوك المتتابع.
+     * (Build 52: مقاطع الصوت بتتولد واحد ورا التاني — Gemini المجاني بيسمح بـ 3 طلبات بس في الدقيقة.)
      */
     private suspend fun <T, R> runParallelOrdered(
         items: List<T>,
@@ -637,6 +647,86 @@ class GeminiRepository(private val context: Context) {
         }
         @Suppress("UNCHECKED_CAST")
         return results.map { it as R }
+    }
+
+    // ---------------- استكمال توليد الصوت (Build 52) ----------------
+    // لما توليد الصوت يوقف في النص (ليمت مجاني/إلغاء)، المقاطع اللي اتولدت بتتحفظ
+    // (صوت خام + حالة) في filesDir عشان تكمّل من نفس المكان بكرة — مش من الأول.
+    // filesDir مش cacheDir عشان الحالة تعيش لبكرة حتى لو النظام نضّف الكاش.
+    /** حالة توليد صوت ناقص — النص الأصلي + اللي اتولد منه + إعدادات الصوت وقتها. */
+    data class SpeechPartial(
+        val text: String,
+        val completed: Int,
+        val total: Int,
+        val voiceName: String,
+        val languageCode: String,
+        val style: String,
+        val gender: String,
+        val podcastScript: String? = null,
+        val updatedAt: Long = 0L
+    )
+
+    /** يقرأ حالة الاستكمال المحفوظة — null لو مفيش توليد ناقص. */
+    fun loadSpeechPartial(): SpeechPartial? {
+        return try {
+            val stateFile = File(context.filesDir, PARTIAL_STATE_FILE)
+            val pcmFile = File(context.filesDir, PARTIAL_PCM_FILE)
+            if (!stateFile.exists() || !pcmFile.exists() || pcmFile.length() == 0L) return null
+            val json = JSONObject(stateFile.readText())
+            val completed = json.optInt("completed", 0)
+            val total = json.optInt("total", 0)
+            val text = json.optString("text", "")
+            if (text.isBlank() || total <= 0 || completed <= 0 || completed >= total) return null
+            SpeechPartial(
+                text = text,
+                completed = completed,
+                total = total,
+                voiceName = json.optString("voiceName", ""),
+                languageCode = json.optString("languageCode", "ar-EG"),
+                style = json.optString("style", "normal"),
+                gender = json.optString("gender", "female"),
+                podcastScript = json.optString("podcastScript", "").ifBlank { null },
+                updatedAt = json.optLong("updatedAt", 0L)
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** الصوت الخام المحفوظ للمقاطع المولّدة — null لو مفيش. */
+    fun loadSpeechPartialPcm(): ByteArray? {
+        return try {
+            val file = File(context.filesDir, PARTIAL_PCM_FILE)
+            if (file.exists() && file.length() > 0) file.readBytes() else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** يمسح حالة الاستكمال (بعد نجاح التوليد أو بدء نص جديد). */
+    fun clearSpeechPartial() {
+        try { File(context.filesDir, PARTIAL_PCM_FILE).delete() } catch (ignored: Exception) { }
+        try { File(context.filesDir, PARTIAL_STATE_FILE).delete() } catch (ignored: Exception) { }
+    }
+
+    /** يحفظ تقدّم التوليد بعد كل مقطع ناجح: يضيف صوته للملف المحفوظ ويحدّث الحالة. */
+    private fun appendSpeechPartial(state: SpeechPartial, chunkBytes: ByteArray) {
+        try {
+            File(context.filesDir, PARTIAL_PCM_FILE).appendBytes(chunkBytes)
+            val json = JSONObject().apply {
+                put("text", state.text)
+                put("completed", state.completed)
+                put("total", state.total)
+                put("voiceName", state.voiceName)
+                put("languageCode", state.languageCode)
+                put("style", state.style)
+                put("gender", state.gender)
+                put("podcastScript", state.podcastScript ?: "")
+                put("updatedAt", System.currentTimeMillis())
+            }
+            File(context.filesDir, PARTIAL_STATE_FILE).writeText(json.toString())
+        } catch (ignored: Exception) {
+        }
     }
 
     suspend fun synthesize(
@@ -661,7 +751,9 @@ class GeminiRepository(private val context: Context) {
         onProviderSuccess: ((String) -> Unit)? = null,
         // تقدّم التوليد: المرحلة ("script" لتجهيز الحوار أو "audio" لتوليد الصوت)
         // والمقطع الحالي من إجمالي المقاطع — للسيرفس والإشعار.
-        onProgress: ((phase: String, current: Int, total: Int) -> Unit)? = null
+        onProgress: ((phase: String, current: Int, total: Int) -> Unit)? = null,
+        // (Build 52: الاستكمال — حالة توليد سابق وقف في النص؛ لو موجودة، نكمّل من مكان ما وقفنا.)
+        resumeState: SpeechPartial? = null
     ): Result<File> {
         // في الوضع التلقائي: المزوّد اللي نجح آخر مرة يتجرّب الأول،
         // وبعده باقي المزوّدين بالترتيب الافتراضي. الاختيار اليدوي يفضل له الأولوية.
@@ -670,20 +762,25 @@ class GeminiRepository(private val context: Context) {
             else "auto"
         val voiceOrder = orderedProviders(
             effectiveVoiceProvider,
-            listOf("gemini", "azure", "elevenlabs", "cartesia")
+            listOf("gemini", "azure", "elevenlabs", "cartesia", "system")
         ) { provider ->
             when (provider) {
                 "gemini" -> apiKey.isNotBlank()
                 "azure" -> azureApiKey.isNotBlank()
                 "elevenlabs" -> elevenLabsApiKey.isNotBlank()
                 "cartesia" -> cartesiaApiKey.isNotBlank()
+                // (Build 52: صوت النظام متاح دائمًا — من غير مفتاح — كبديل أخير.)
+                "system" -> true
                 else -> false
             }
         }
         if (voiceOrder.isEmpty()) {
             return Result.failure(IllegalStateException("لا يوجد مفتاح — أدخل مفتاح Gemini من الإعدادات أولاً."))
         }
-        if (text.isBlank()) {
+        // (Build 52: الاستكمال — النص من الحالة المحفوظة لو دي تكملة.)
+        val effectiveText = resumeState?.text?.takeIf { it.isNotBlank() } ?: text
+        if (resumeState == null) clearSpeechPartial()
+        if (effectiveText.isBlank()) {
             return Result.failure(IllegalStateException("مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."))
         }
         if (style == "podcast") {
@@ -693,28 +790,41 @@ class GeminiRepository(private val context: Context) {
                 )
             }
             return generatePodcast(
-                text, languageCode, apiKey, onStatus,
+                effectiveText, languageCode, apiKey, onStatus,
                 azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
-                voiceOrder, onProvider, onProgress
+                voiceOrder, onProvider, onProgress,
+                voiceName = voiceName, gender = gender, resumeState = resumeState
             )
         }
         return try {
             // (Build 41: ترتيب حي للمزودين داخل نفس التوليد — أول ما مزوّد ينجح في مقطع،
-            // باقي المقاطع تجربه الأول بدل ما كل مقطع يضيّع 40 ثانية على مزود واقع.
-            // بيتشارك بين المقاطع التلاتة اللي شغالة مع بعض.)
+            // باقي المقاطع تجربه الأول بدل ما كل مقطع يضيّع 40 ثانية على مزود واقع.)
             val liveOrder = AtomicReference(voiceOrder)
             val liveOnProviderSuccess: (String) -> Unit = { p ->
                 val cur = liveOrder.get()
                 if (cur.isNotEmpty() && cur[0] != p) liveOrder.set(listOf(p) + cur.filter { it != p })
                 onProviderSuccess?.invoke(p)
             }
-            val chunks = splitTextForTts(text, style)
-            // المقاطع بتتولد 3 في نفس الوقت (بدل واحد ورا التاني) — أسرع بكتير للنصوص الطويلة،
-            // والنتيجة بتتجمع بنفس ترتيب النص الأصلي.
+            val chunks = splitTextForTts(effectiveText, style)
+            // (Build 52: الاستكمال — لو دي تكملة، نبدأ من المقطع اللي وقفنا عنده
+            // مش من الأول؛ ولو الحالة مش مطابقة للنص، نبدأ من الأول.)
+            var startIndex = if (resumeState != null && resumeState.total == chunks.size &&
+                resumeState.completed in 1 until chunks.size
+            ) resumeState.completed else 0
+            if (startIndex > 0 && loadSpeechPartialPcm() == null) {
+                clearSpeechPartial()
+                startIndex = 0
+            }
+            val remaining = if (startIndex > 0) chunks.subList(startIndex, chunks.size) else chunks
+            val pcmAcc = ByteArrayOutputStream()
+            if (startIndex > 0) loadSpeechPartialPcm()?.let { pcmAcc.write(it) }
+            // (Build 52: المقاطع بتتولد واحد ورا التاني بفاصل 20 ثانية — Gemini المجاني
+            // بيسمح بـ 3 طلبات بس في الدقيقة، فـ 3 مقاطع مع بعض كانوا بيخلّصوا الليمت
+            // والنص الكبير يفشل. أبطأ، بس النص الطويل بقى يكمّل للآخر.)
             onStatus("بنولّد الصوت… ${chunks.size} أجزاء")
-            onProgress?.invoke("audio", 0, chunks.size)
-            val completed = AtomicInteger(0)
-            val parts = runParallelOrdered(chunks, 3) { chunk ->
+            onProgress?.invoke("audio", startIndex, chunks.size)
+            val completed = AtomicInteger(startIndex)
+            runParallelOrdered(remaining, 1) { chunk ->
                 // حالة حية مع كل مقطع بيبدأ — عشان الشاشة توري حركة مش رقم ثابت.
                 onStatus("بنولّد الصوت… خلص ${completed.get()} من ${chunks.size}")
                 val bytes = speakChunkWithChain(
@@ -723,12 +833,24 @@ class GeminiRepository(private val context: Context) {
                     liveOrder.get(), onStatus, onProvider, liveOnProviderSuccess
                 )
                 onProgress?.invoke("audio", completed.incrementAndGet(), chunks.size)
+                // (Build 52: الاستكمال — احفظ كل مقطع أول بأول، عشان لو وقفنا
+                // في النص يبقى اللي اتولد محفوظ.)
+                pcmAcc.write(bytes)
+                if (completed.get() < chunks.size) {
+                    appendSpeechPartial(
+                        SpeechPartial(
+                            effectiveText, completed.get(), chunks.size,
+                            voiceName, languageCode, style, gender
+                        ),
+                        bytes
+                    )
+                    delay(20_000)
+                }
                 bytes
             }
-            val pcm = ByteArrayOutputStream()
-            parts.forEach { pcm.write(it) }
             val wav = File(context.cacheDir, "voice_${System.currentTimeMillis()}.wav")
-            wav.writeBytes(AudioUtils.pcmToWav(pcm.toByteArray(), 24000))
+            wav.writeBytes(AudioUtils.pcmToWav(pcmAcc.toByteArray(), 24000))
+            clearSpeechPartial()
             Result.success(wav)
         } catch (e: CreditExhaustedException) {
             Result.failure(IllegalStateException(e.message ?: "رصيد الخدمة خلص."))
@@ -736,7 +858,7 @@ class GeminiRepository(private val context: Context) {
             val msg = if (e is ServiceOverloadedException) {
                 "Gemini مشغول دلوقتي من كتر الطلب — استنى شوية وجرّب تاني."
             } else {
-                "وصلت للحد المجاني لليوم — استنى شوية وجرّب تاني."
+                "وصلت للحد المجاني — استنى شوية وجرّب تاني."
             }
             Result.failure(IllegalStateException(msg))
         } catch (e: Exception) {
@@ -789,6 +911,7 @@ class GeminiRepository(private val context: Context) {
                         speakChunkWithElevenLabs(chunk, voiceId, elevenLabsApiKey, style)
                     }
                     "cartesia" -> speakChunkWithCartesia(chunk, cartesiaApiKey, gender)
+                    "system" -> speakChunkWithSystem(chunk, languageCode)
                     else -> continue
                 }
                 onProviderSuccess?.invoke(provider)
@@ -815,12 +938,21 @@ class GeminiRepository(private val context: Context) {
         cartesiaApiKey: String = "",
         voiceOrder: List<String>,
         onProvider: ((String) -> Unit)? = null,
-        onProgress: ((phase: String, current: Int, total: Int) -> Unit)? = null
+        onProgress: ((phase: String, current: Int, total: Int) -> Unit)? = null,
+        // (Build 52: الاستكمال — اسم الصوت والجنس للحالة المحفوظة، وحالة تكملة سابقة.)
+        voiceName: String = "",
+        gender: String = "female",
+        resumeState: SpeechPartial? = null
     ): Result<File> {
         return try {
             onStatus("بنحوّل النص لحوار بودكاست…")
             onProgress?.invoke("script", 0, 0)
-            val script = try {
+            // (Build 52: الاستكمال — في التكملة نستخدم نفس الحوار المحفوظ،
+            // مش نولّد حوار جديد (كان هيطلع مختلف والمقاطع متطابقش).)
+            val savedScript = resumeState?.podcastScript
+            val script = if (!savedScript.isNullOrBlank()) {
+                savedScript
+            } else try {
                 generatePodcastScript(text, languageCode, apiKey)
             } catch (e: ServiceOverloadedException) {
                 onStatus("Gemini مشغول دلوقتي — هنستنى شوية ونحاول تاني…")
@@ -835,11 +967,23 @@ class GeminiRepository(private val context: Context) {
             if (chunks.isEmpty()) {
                 throw IllegalStateException("مقدرناش نحوّل النص لحوار — جرّب نص أقصر أو أوضح.")
             }
-            // مقاطع البودكاست بتتولد 3 في نفس الوقت — والنتيجة بتتجمع بنفس ترتيب الحوار.
+            // (Build 52: الاستكمال — نفس منطق التوليد العادي.)
+            var startIndex = if (resumeState != null && resumeState.total == chunks.size &&
+                resumeState.completed in 1 until chunks.size
+            ) resumeState.completed else 0
+            if (startIndex > 0 && loadSpeechPartialPcm() == null) {
+                clearSpeechPartial()
+                startIndex = 0
+            }
+            val remaining = if (startIndex > 0) chunks.subList(startIndex, chunks.size) else chunks
+            val pcmAcc = ByteArrayOutputStream()
+            if (startIndex > 0) loadSpeechPartialPcm()?.let { pcmAcc.write(it) }
+            // (Build 52: مقاطع البودكاست بتتولد واحد ورا التاني بفاصل 20 ثانية — نفس سبب التوليد العادي:
+            // Gemini المجاني بيسمح بـ 3 طلبات بس في الدقيقة.)
             onStatus("بنولّد صوت البودكاست… ${chunks.size} أجزاء")
-            onProgress?.invoke("audio", 0, chunks.size)
-            val completed = AtomicInteger(0)
-            val parts = runParallelOrdered(chunks, 3) { chunk ->
+            onProgress?.invoke("audio", startIndex, chunks.size)
+            val completed = AtomicInteger(startIndex)
+            runParallelOrdered(remaining, 1) { chunk ->
                 // حالة حية مع كل مقطع بيبدأ — عشان الشاشة توري حركة مش رقم ثابت.
                 onStatus("بنولّد صوت البودكاست… خلص ${completed.get()} من ${chunks.size}")
                 val bytes = speakPodcastChunkWithChain(
@@ -848,12 +992,22 @@ class GeminiRepository(private val context: Context) {
                     voiceOrder, onStatus, onProvider
                 )
                 onProgress?.invoke("audio", completed.incrementAndGet(), chunks.size)
+                pcmAcc.write(bytes)
+                if (completed.get() < chunks.size) {
+                    appendSpeechPartial(
+                        SpeechPartial(
+                            text, completed.get(), chunks.size,
+                            voiceName, languageCode, "podcast", gender, podcastScript = script
+                        ),
+                        bytes
+                    )
+                    delay(20_000)
+                }
                 bytes
             }
-            val pcm = ByteArrayOutputStream()
-            parts.forEach { pcm.write(it) }
             val wav = File(context.cacheDir, "podcast_${System.currentTimeMillis()}.wav")
-            wav.writeBytes(AudioUtils.pcmToWav(pcm.toByteArray(), 24000))
+            wav.writeBytes(AudioUtils.pcmToWav(pcmAcc.toByteArray(), 24000))
+            clearSpeechPartial()
             Result.success(wav)
         } catch (e: CreditExhaustedException) {
             Result.failure(IllegalStateException(e.message ?: "رصيد الخدمة خلص."))
@@ -861,7 +1015,7 @@ class GeminiRepository(private val context: Context) {
             val msg = if (e is ServiceOverloadedException) {
                 "Gemini مشغول دلوقتي من كتر الطلب — استنى شوية وجرّب تاني."
             } else {
-                "وصلت للحد المجاني لليوم — استنى شوية وجرّب تاني."
+                "وصلت للحد المجاني — استنى شوية وجرّب تاني."
             }
             Result.failure(IllegalStateException(msg))
         } catch (e: Exception) {
@@ -902,6 +1056,7 @@ class GeminiRepository(private val context: Context) {
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey)
                     "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey)
+                    "system" -> speakChunkWithSystem(chunk, languageCode)
                     else -> continue
                 }
             } catch (e: Exception) {
@@ -1168,6 +1323,181 @@ class GeminiRepository(private val context: Context) {
             out.write(speakChunkWithAzure(spoken, voice, azureKey, azureRegion))
         }
         return out.toByteArray()
+    }
+
+    /** توليد صوت لمقطع بصوت النظام (Android TextToSpeech) — بديل أخير مجاني وبلا حدود.
+     * (Build 52: لما كل المزودات السحابية تفشل/تخلّص، صوت الموبايل نفسه يكمّل النص
+     * بدل ما التوليد يقف. الصوت روبوتي أكتر من Gemini ومش باللهجة المصرية،
+     * بس بيشتغل من غير نت ومن غير مفتاح ومن غير ليمت.) */
+    private suspend fun speakChunkWithSystem(chunk: String, languageCode: String): ByteArray {
+        val wavBytes = withTimeoutOrNull(120_000) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<ByteArray> { cont ->
+                    var tts: TextToSpeech? = null
+                    var done = false
+                    val outFile = File(context.cacheDir, "system-tts-${System.currentTimeMillis()}.wav")
+                    fun cleanup() {
+                        try { outFile.delete() } catch (ignored: Exception) { }
+                        try { tts?.stop() } catch (ignored: Exception) { }
+                        try { tts?.shutdown() } catch (ignored: Exception) { }
+                    }
+                    fun finishOk(bytes: ByteArray) {
+                        if (done) return
+                        done = true
+                        cleanup()
+                        if (cont.isActive) cont.resume(bytes)
+                    }
+                    fun finishErr(e: Exception) {
+                        if (done) return
+                        done = true
+                        cleanup()
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                    cont.invokeOnCancellation { cleanup() }
+                    try {
+                        tts = TextToSpeech(context) { status ->
+                            if (!cont.isActive) {
+                                try { tts?.shutdown() } catch (ignored: Exception) { }
+                                return@TextToSpeech
+                            }
+                            if (status != TextToSpeech.SUCCESS) {
+                                finishErr(ProviderFailureException("صوت النظام مش شغال على الموبايل ده"))
+                                return@TextToSpeech
+                            }
+                            val engine = tts
+                            if (engine == null) {
+                                finishErr(ProviderFailureException("صوت النظام مش شغال على الموبايل ده"))
+                                return@TextToSpeech
+                            }
+                            // جرّب العربية المصرية الأول، وبعدين العربية العامة لو مش متاحة.
+                            val locales = if (languageCode == "ar-001") {
+                                listOf(Locale("ar"), Locale("ar", "EG"))
+                            } else {
+                                listOf(Locale("ar", "EG"), Locale("ar"))
+                            }
+                            var langOk = false
+                            for (loc in locales) {
+                                if (engine.setLanguage(loc) >= TextToSpeech.LANG_AVAILABLE) {
+                                    langOk = true
+                                    break
+                                }
+                            }
+                            if (!langOk) {
+                                finishErr(ProviderFailureException("الصوت العربي مش متثبت في صوت النظام — نزّله من إعدادات الموبايل"))
+                                return@TextToSpeech
+                            }
+                            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {}
+                                override fun onDone(utteranceId: String?) {
+                                    try {
+                                        val bytes = outFile.readBytes()
+                                        if (bytes.isEmpty()) finishErr(ProviderFailureException("صوت النظام رجّع صوت فاضي"))
+                                        else finishOk(bytes)
+                                    } catch (e: Exception) {
+                                        finishErr(ProviderFailureException("مش قادر أقرأ صوت النظام"))
+                                    }
+                                }
+                                override fun onError(utteranceId: String?) {
+                                    finishErr(ProviderFailureException("صوت النظام مقدرش ينطق المقطع ده"))
+                                }
+                                override fun onError(utteranceId: String?, errorCode: Int) {
+                                    finishErr(ProviderFailureException("صوت النظام مقدرش ينطق المقطع ده"))
+                                }
+                            })
+                            val rc = engine.synthesizeToFile(chunk, null, outFile, "memo-${System.currentTimeMillis()}")
+                            if (rc != TextToSpeech.SUCCESS) {
+                                finishErr(ProviderFailureException("صوت النظام مقدرش يبدأ النطق"))
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (cont.isActive) cont.resumeWithException(
+                            ProviderFailureException("صوت النظام مش شغال: ${e.message ?: ""}")
+                        )
+                    }
+                }
+            }
+        } ?: throw ProviderFailureException("صوت النظام اتأخر — جرّب تاني")
+        return systemWavToPcm(wavBytes)
+    }
+
+    /** يحوّل ملف WAV اللي بيطلعه صوت النظام لـ PCM 16-bit أحادي 24kHz (نفس صيغة Gemini).
+     * بيمسح الـ chunks بالترتيب (مش بيفترض هيدر 44 بايت ثابت) وبيحوّل ستيريو لأحادي
+     * وبيعيد العيّنة للتردد المطلوب باستيفاء خطي. */
+    fun systemWavToPcm(wavBytes: ByteArray): ByteArray {
+        try {
+            if (wavBytes.size < 44) throw ProviderFailureException("صوت النظام رجّع ملف مش سليم")
+            fun u16le(off: Int): Int = (wavBytes[off].toInt() and 0xFF) or ((wavBytes[off + 1].toInt() and 0xFF) shl 8)
+            fun u32le(off: Int): Int = u16le(off) or (u16le(off + 2) shl 16)
+            if (String(wavBytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(wavBytes, 8, 4, Charsets.US_ASCII) != "WAVE"
+            ) throw ProviderFailureException("صوت النظام رجّع ملف مش سليم")
+            var pos = 12
+            var channels = 0
+            var sampleRate = 0
+            var bits = 0
+            var dataOff = -1
+            var dataLen = 0
+            while (pos + 8 <= wavBytes.size) {
+                val id = String(wavBytes, pos, 4, Charsets.US_ASCII)
+                val size = u32le(pos + 4)
+                val body = pos + 8
+                if (body + size > wavBytes.size) break
+                when (id) {
+                    "fmt " -> {
+                        val format = u16le(body)
+                        if (format != 1) throw ProviderFailureException("صوت النظام رجّع صيغة مش مدعومة")
+                        channels = u16le(body + 2)
+                        sampleRate = u32le(body + 4)
+                        bits = u16le(body + 14)
+                    }
+                    "data" -> { dataOff = body; dataLen = size }
+                }
+                pos = body + size + (size % 2)
+            }
+            if (dataOff < 0 || channels <= 0 || sampleRate <= 0 || bits != 16) {
+                throw ProviderFailureException("صوت النظام رجّع ملف مش سليم")
+            }
+            // PCM 16-bit -> عينات، ستيريو لأحادي بالمتوسط.
+            val frames = dataLen / 2 / channels
+            val mono = ShortArray(frames)
+            for (i in 0 until frames) {
+                var sum = 0
+                for (c in 0 until channels) {
+                    val off = dataOff + (i * channels + c) * 2
+                    val s = (wavBytes[off].toInt() and 0xFF) or (wavBytes[off + 1].toInt() shl 8)
+                    sum += s
+                }
+                mono[i] = (sum / channels).toShort()
+            }
+            // إعادة عيّنة لـ 24kHz باستيفاء خطي (لو التردد أصلاً 24kHz، نرجّع زي ما هو).
+            if (sampleRate == 24000) {
+                val out = ByteArray(frames * 2)
+                for (i in mono.indices) {
+                    out[i * 2] = (mono[i].toInt() and 0xFF).toByte()
+                    out[i * 2 + 1] = (mono[i].toInt() shr 8).toByte()
+                }
+                return out
+            }
+            val ratio = sampleRate.toDouble() / 24000.0
+            val outFrames = (frames / ratio).toInt().coerceAtLeast(1)
+            val out = ByteArray(outFrames * 2)
+            for (i in 0 until outFrames) {
+                val srcPos = i * ratio
+                val idx = srcPos.toInt().coerceAtMost(frames - 1)
+                val frac = srcPos - idx
+                val s0 = mono[idx].toInt()
+                val s1 = mono[(idx + 1).coerceAtMost(frames - 1)].toInt()
+                val v = (s0 + ((s1 - s0) * frac)).toInt().coerceIn(-32768, 32767)
+                out[i * 2] = (v and 0xFF).toByte()
+                out[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+            }
+            return out
+        } catch (e: ProviderFailureException) {
+            throw e
+        } catch (e: Exception) {
+            throw ProviderFailureException("مش قادر أقرأ صوت النظام")
+        }
     }
 
     private suspend fun speakChunkWithElevenLabs(

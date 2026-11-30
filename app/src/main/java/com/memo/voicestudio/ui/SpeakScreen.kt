@@ -321,6 +321,17 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) { Text("🔊  ولّد الصوت", fontSize = 18.sp) }
 
+        // (Build 52: الاستكمال — توليد وقف في النص، كمّل من نفس المكان.)
+        if (!viewModel.isSpeaking && !viewModel.isExtracting && viewModel.hasSpeechPartial) {
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { viewModel.resumeSpeech() },
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) { Text("↻  كمّل من المقطع ${viewModel.speechPartialCompleted + 1} من ${viewModel.speechPartialTotal}", fontSize = 18.sp) }
+            Spacer(Modifier.height(4.dp))
+            Text("اتولد ${viewModel.speechPartialCompleted} من ${viewModel.speechPartialTotal} قبل ما يقف — الاستكمال بيكمّل من نفس المكان.", fontSize = 14.sp)
+        }
+
         if (viewModel.isSpeaking || viewModel.isExtracting) {
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
