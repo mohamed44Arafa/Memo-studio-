@@ -22,6 +22,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/** صوت VoiceTuT واحد من الـ 19 صوت المدمجة في الصفحة — الاسم الإنجليزي هو اللي بيتبعت للـ API، والاسم العربي للعرض. (Build 59) */
+data class VoiceTutSpeaker(val name: String, val arabicName: String, val gender: String)
+
 /**
  * VoiceTuT-TTS (Build 58 — تجريبي): صوت مصري من صفحة تجربة مجانية على HuggingFace
  * (موديل مفتوح المصدر متدرّب على بودكاست مصري — 19 صوت: محمد للرجالة، ياسمين للستات).
@@ -80,6 +83,54 @@ class VoiceTutTts(
         /** صوت VoiceTuT حسب النوع — محمد للرجالة، ياسمين للستات. */
         fun speakerForGender(gender: String): String =
             if (gender == "male") MALE_SPEAKER else FEMALE_SPEAKER
+
+        /** الـ 19 صوت المدمجة في صفحة VoiceTuT — من /info بتاع الصفحة. (Build 59) */
+        val SPEAKERS = listOf(
+            VoiceTutSpeaker("Ahmed", "أحمد", "male"),
+            VoiceTutSpeaker("Ali", "علي", "male"),
+            VoiceTutSpeaker("Hassan", "حسن", "male"),
+            VoiceTutSpeaker("Karim", "كريم", "male"),
+            VoiceTutSpeaker("Mahmoud", "محمود", "male"),
+            VoiceTutSpeaker("Mohammed", "محمد", "male"),
+            VoiceTutSpeaker("Mostafa", "مصطفى", "male"),
+            VoiceTutSpeaker("Ramy", "رامي", "male"),
+            VoiceTutSpeaker("Shaker", "شاكر", "male"),
+            VoiceTutSpeaker("Tareq", "طارق", "male"),
+            VoiceTutSpeaker("Yehia", "يحيى", "male"),
+            VoiceTutSpeaker("Youssef", "يوسف", "male"),
+            VoiceTutSpeaker("Hadeer", "هدير", "female"),
+            VoiceTutSpeaker("Hanan", "حنان", "female"),
+            VoiceTutSpeaker("Mariam", "مريم", "female"),
+            VoiceTutSpeaker("Rana", "رنا", "female"),
+            VoiceTutSpeaker("Sarah", "سارة", "female"),
+            VoiceTutSpeaker("Yasmin", "ياسمين", "female"),
+            VoiceTutSpeaker("Yara", "يارا", "female")
+        )
+        val MALE_SPEAKERS: List<VoiceTutSpeaker> = SPEAKERS.filter { it.gender == "male" }
+        val FEMALE_SPEAKERS: List<VoiceTutSpeaker> = SPEAKERS.filter { it.gender == "female" }
+
+        /** نوع صوت VoiceTuT بالاسم — null لو الاسم مش في القايمة. */
+        fun genderOfSpeaker(name: String): String? = SPEAKERS.find { it.name == name }?.gender
+
+        /** الاسم العربي لصوت VoiceTuT — الاسم نفسه لو مش في القايمة. */
+        fun arabicNameOfSpeaker(name: String): String =
+            SPEAKERS.find { it.name == name }?.arabicName ?: name
+
+        /** الصوت الفعّال: المحفوظ لو في القايمة، وإلا افتراضي النوع (محمد/ياسمين). */
+        fun resolveSpeaker(stored: String, gender: String): String =
+            if (SPEAKERS.any { it.name == stored }) stored else speakerForGender(gender)
+
+        /** بعد تغيير النوع: الصوت المحفوظ يفضل لو من النوع الجديد، وإلا يرجع للافتراضي (""). */
+        fun speakerAfterGenderChange(stored: String, newGender: String): String =
+            if (genderOfSpeaker(stored) == newGender) stored else ""
+
+        /** مقدّم البودكاست: الصوت المختار لو في القايمة، وإلا ياسمين. */
+        fun podcastHostSpeaker(stored: String): String =
+            if (SPEAKERS.any { it.name == stored }) stored else FEMALE_SPEAKER
+
+        /** ضيف البودكاست: افتراضي النوع المعاكس للمقدّم (مقدّم راجل ← ضيف ياسمين، مقدّم ست ← ضيف محمد). */
+        fun podcastGuestSpeaker(hostSpeaker: String): String =
+            if (genderOfSpeaker(hostSpeaker) == "male") FEMALE_SPEAKER else MALE_SPEAKER
 
         /** جسم طلب queue/join — الترتيب والقيم مطابقة لـ API الصفحة حرفيًا. */
         fun buildJoinBody(text: String, speaker: String, sessionHash: String): String {
@@ -254,14 +305,15 @@ class VoiceTutTts(
     }
 
     /** يولّد صوت لمقطع كامل — بيرجع PCM 16-bit أحادي 24kHz (نفس صيغة باقي المزودين).
-     *  أي فشل بيترمي ProviderFailureException عشان السلسلة تكمّل مع البديل. */
-    suspend fun speakChunk(chunk: String, gender: String): ByteArray {
-        val speaker = speakerForGender(gender)
+     *  أي فشل بيترمي ProviderFailureException عشان السلسلة تكمّل مع البديل.
+     *  (Build 59: الصوت المختار صراحةً بيكسب، وإلا افتراضي النوع.) */
+    suspend fun speakChunk(chunk: String, gender: String, speaker: String = ""): ByteArray {
+        val resolved = resolveSpeaker(speaker, gender)
         val pieces = splitMaxChars(chunk)
         val pcmAcc = ByteArrayOutputStream()
         for (piece in pieces) {
             val pcm = try {
-                withTimeout(pieceTimeoutMs) { synthesizePiece(piece, speaker) }
+                withTimeout(pieceTimeoutMs) { synthesizePiece(piece, resolved) }
             } catch (e: Exception) {
                 throw toProviderFailure(e)
             }

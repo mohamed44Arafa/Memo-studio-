@@ -455,6 +455,8 @@ class TranscriptionService : Service() {
                 cartesiaApiKey = settings.cartesiaApiKey.trim(),
                 gender = gender,
                 voiceProvider = settings.voiceProvider,
+                // (Build 59: صوت VoiceTuT المختار من الإعدادات.)
+                voiceTutSpeaker = settings.voiceTutSpeaker,
                 lastWorkingVoiceProvider = settings.lastWorkingVoiceProvider,
                 onProvider = { p ->
                     SpeechStore.update { it.copy(provider = p) }

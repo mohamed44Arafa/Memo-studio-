@@ -20,6 +20,7 @@ import com.memo.voicestudio.TranscriptionStore
 import com.memo.voicestudio.SpeechStore
 import com.memo.voicestudio.data.AudioUtils
 import com.memo.voicestudio.data.GeminiRepository
+import com.memo.voicestudio.data.VoiceTutTts
 import com.memo.voicestudio.data.PdfText
 import com.memo.voicestudio.data.SettingsStore
 import com.memo.voicestudio.data.YouTubeCaptions
@@ -52,6 +53,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var style by mutableStateOf(settings.style)
         private set
     var voiceName by mutableStateOf(settings.voiceName.ifBlank { defaultVoice() })
+        private set
+    /** (Build 59: صوت VoiceTuT المختار — اسم إنجليزي من الـ 19 صوت، أو فاضي للافتراضي حسب النوع.) */
+    var voiceTutSpeaker by mutableStateOf(settings.voiceTutSpeaker)
         private set
     var groqApiKey by mutableStateOf(settings.groqApiKey)
         private set
@@ -272,6 +276,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (value == gender) return
         gender = value
         settings.gender = value
+        // (Build 59: تغيير النوع بيرجّع صوت VoiceTuT للافتراضي لو الصوت المحفوظ
+        // مش من النوع الجديد — لو من نفس النوع يفضل زي ما هو.)
+        val newVoiceTutSpeaker = VoiceTutTts.speakerAfterGenderChange(voiceTutSpeaker, value)
+        if (newVoiceTutSpeaker != voiceTutSpeaker) {
+            voiceTutSpeaker = newVoiceTutSpeaker
+            settings.voiceTutSpeaker = newVoiceTutSpeaker
+        }
         val fallback = defaultVoice()
         if (voiceName !in voiceListForGender()) {
             voiceName = fallback
@@ -309,6 +320,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         // (Build 46: تغيير الصوت بيلغي "آخر مزوّد شغال" — عشان التوليد الجاي يبدأ بـ Gemini الأول،
         // وهو المزوّد الوحيد اللي فيه الـ 30 صوت؛ غير كده الصوت المختار مبيتسمعش لو البديل هو اللي شغال.)
+        settings.lastWorkingVoiceProvider = ""
+        restartSpeechWithNewVoice()
+    }
+
+    /** الاسم العربي لصوت VoiceTuT الفعّال (المختار أو افتراضي النوع) — للعرض في الواجهة. (Build 59) */
+    fun voiceTutSpeakerLabel(): String =
+        VoiceTutTts.arabicNameOfSpeaker(VoiceTutTts.resolveSpeaker(voiceTutSpeaker, gender))
+
+    /** (Build 59: اختيار صوت VoiceTuT بيظبط النوع تلقائي — زي Build 48 للصوت العادي:
+     *  صوت راجل معروف ← النوع "راجل"، صوت ست معروفة ← النوع "ست".) */
+    fun saveVoiceTutSpeaker(value: String) {
+        if (value == voiceTutSpeaker) return
+        voiceTutSpeaker = value
+        settings.voiceTutSpeaker = value
+        val g = VoiceTutTts.genderOfSpeaker(value)
+        if (g != null && g != gender) {
+            gender = g
+            settings.gender = g
+        }
         settings.lastWorkingVoiceProvider = ""
         restartSpeechWithNewVoice()
     }

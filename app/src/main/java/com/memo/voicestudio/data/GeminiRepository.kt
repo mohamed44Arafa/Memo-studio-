@@ -920,6 +920,8 @@ class GeminiRepository(private val context: Context) {
         gender: String = "female",
         // المزود المختار يدويًا من الإعدادات ("auto" أو اسم مزود) — يتجرب الأول.
         voiceProvider: String = "auto",
+        // (Build 59: صوت VoiceTuT المختار — اسم إنجليزي من الـ 19 صوت، أو "" للافتراضي حسب النوع.)
+        voiceTutSpeaker: String = "",
         // آخر مزوّد صوت نجح — بيتجرّب الأول في الوضع التلقائي.
         lastWorkingVoiceProvider: String = "",
         // المزوّد اللي شغال دلوقتي — للعرض في الواجهة.
@@ -1039,7 +1041,9 @@ class GeminiRepository(private val context: Context) {
                     // (Build 56: المفتاح التاني لكل مزود.)
                     apiKey2 = apiKey2,
                     elevenLabsApiKey2 = elevenLabsApiKey2,
-                    cartesiaApiKey2 = cartesiaApiKey2
+                    cartesiaApiKey2 = cartesiaApiKey2,
+                    // (Build 59: صوت VoiceTuT المختار.)
+                    voiceTutSpeaker = voiceTutSpeaker
                 )
                 onProgress?.invoke("audio", completed.incrementAndGet(), chunks.size)
                 // (Build 52: الاستكمال — احفظ كل مقطع أول بأول، عشان لو وقفنا
@@ -1098,7 +1102,9 @@ class GeminiRepository(private val context: Context) {
         // (Build 56: المفتاح التاني لكل مزود.)
         apiKey2: String = "",
         elevenLabsApiKey2: String = "",
-        cartesiaApiKey2: String = ""
+        cartesiaApiKey2: String = "",
+        // (Build 59: صوت VoiceTuT المختار.)
+        voiceTutSpeaker: String = ""
     ): ByteArray {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -1121,7 +1127,8 @@ class GeminiRepository(private val context: Context) {
                     // (Build 53: Edge TTS — صوت سلمى/شاكر من غير مفتاح، بعد موديلات Gemini.)
                     "edge" -> edgeTts.speakChunk(chunk, gender)
                     // (Build 58: VoiceTuT — صوت مصري من صفحة التجربة، يدوي بس.)
-                    "voicetut" -> voiceTutTts.speakChunk(chunk, gender).also { usage.recordVoiceTutRequest() }
+                    // (Build 59: بالصوت المختار من الـ 19، أو افتراضي النوع لو مفيش اختيار.)
+                    "voicetut" -> voiceTutTts.speakChunk(chunk, gender, voiceTutSpeaker).also { usage.recordVoiceTutRequest() }
                     "azure" -> {
                         val azureVoice = if (gender == "male") AZURE_EG_MALE_VOICE else AZURE_EG_FEMALE_VOICE
                         speakChunkWithAzure(chunk, azureVoice, azureApiKey, azureRegion, style)
@@ -1219,7 +1226,9 @@ class GeminiRepository(private val context: Context) {
                     // (Build 56: المفتاح التاني لكل مزود.)
                     apiKey2 = apiKey2,
                     elevenLabsApiKey2 = elevenLabsApiKey2,
-                    cartesiaApiKey2 = cartesiaApiKey2
+                    cartesiaApiKey2 = cartesiaApiKey2,
+                    // (Build 59: صوت VoiceTuT المختار.)
+                    voiceTutSpeaker = voiceTutSpeaker
                 )
                 onProgress?.invoke("audio", completed.incrementAndGet(), chunks.size)
                 pcmAcc.write(bytes)
@@ -1272,7 +1281,9 @@ class GeminiRepository(private val context: Context) {
         // (Build 56: المفتاح التاني لكل مزود.)
         apiKey2: String = "",
         elevenLabsApiKey2: String = "",
-        cartesiaApiKey2: String = ""
+        cartesiaApiKey2: String = "",
+        // (Build 59: صوت VoiceTuT المختار.)
+        voiceTutSpeaker: String = ""
     ): ByteArray {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -1295,7 +1306,9 @@ class GeminiRepository(private val context: Context) {
                     "edge" -> speakPodcastChunkWithEdge(chunk)
                     // (Build 58: VoiceTuT للبودكاست — كل سطر بصوت VoiceTuT المناسب لدوره
                     // (المقدّم ياسمين، الضيف محمد).)
-                    "voicetut" -> speakPodcastChunkWithVoiceTut(chunk)
+                    // (Build 59: المقدّم هو الصوت المختار (أو ياسمين لو مفيش اختيار)،
+                    // والضيف افتراضي النوع المعاكس للمقدّم.)
+                    "voicetut" -> speakPodcastChunkWithVoiceTut(chunk, voiceTutSpeaker)
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey, elevenLabsApiKey2)
                     "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey, cartesiaApiKey2)
@@ -1750,19 +1763,23 @@ class GeminiRepository(private val context: Context) {
         return out.toByteArray()
     }
 
-    /** بودكاست مع VoiceTuT — كل سطر بصوت VoiceTuT المناسب لدوره (المقدّم ياسمين، الضيف محمد). */
-    private suspend fun speakPodcastChunkWithVoiceTut(chunk: String): ByteArray {
+    /** بودكاست مع VoiceTuT — كل سطر بصوت VoiceTuT المناسب لدوره: المقدّم هو الصوت المختار
+     *  (أو ياسمين لو مفيش اختيار)، والضيف افتراضي النوع المعاكس للمقدّم. (Build 59) */
+    private suspend fun speakPodcastChunkWithVoiceTut(chunk: String, voiceTutSpeaker: String = ""): ByteArray {
+        val host = VoiceTutTts.podcastHostSpeaker(voiceTutSpeaker)
+        val guest = VoiceTutTts.podcastGuestSpeaker(host)
         val out = ByteArrayOutputStream()
         for (line in chunk.lines()) {
             val trimmed = line.trim()
             if (trimmed.isBlank()) continue
-            val (gender, spoken) = when {
-                trimmed.startsWith("Speaker1:") -> "female" to trimmed.removePrefix("Speaker1:").trim()
-                trimmed.startsWith("Speaker2:") -> "male" to trimmed.removePrefix("Speaker2:").trim()
+            val (speaker, spoken) = when {
+                trimmed.startsWith("Speaker1:") -> host to trimmed.removePrefix("Speaker1:").trim()
+                trimmed.startsWith("Speaker2:") -> guest to trimmed.removePrefix("Speaker2:").trim()
                 else -> continue
             }
             if (spoken.isBlank()) continue
-            out.write(voiceTutTts.speakChunk(spoken, gender).also { usage.recordVoiceTutRequest() })
+            val speakerGender = VoiceTutTts.genderOfSpeaker(speaker) ?: "female"
+            out.write(voiceTutTts.speakChunk(spoken, speakerGender, speaker).also { usage.recordVoiceTutRequest() })
         }
         return out.toByteArray()
     }

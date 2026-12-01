@@ -8,11 +8,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -33,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.memo.voicestudio.data.GeminiRepository
 import com.memo.voicestudio.data.UsageStore
+import com.memo.voicestudio.data.VoiceTutTts
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
@@ -52,6 +56,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
     var elevenLabsInput2 by remember(viewModel.elevenLabsApiKey2) { mutableStateOf(viewModel.elevenLabsApiKey2) }
     var cartesiaInput2 by remember(viewModel.cartesiaApiKey2) { mutableStateOf(viewModel.cartesiaApiKey2) }
     var openRouterInput by remember(viewModel.openRouterApiKey) { mutableStateOf(viewModel.openRouterApiKey) }
+    // (Build 59: قايمة اختيار صوت VoiceTuT — بتتفتح من زرار جنب شريحة VoiceTuT.)
+    var voiceTutSpeakerMenuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -615,6 +621,54 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 onClick = { viewModel.saveVoiceProvider("voicetut") },
                 label = { Text("VoiceTuT", fontSize = 16.sp) }
             )
+        }
+        // (Build 59: اختيار صوت VoiceTuT من الـ 19 صوت — بيظهر لما VoiceTuT يكون المزوّد
+        // المختار. اختيار الصوت بيظبط النوع تلقائي (راجل/ست)، زي صوت Gemini.)
+        if (viewModel.effectiveVoiceProvider() == "voicetut") {
+            Spacer(Modifier.height(8.dp))
+            Text("صوت VoiceTuT", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { voiceTutSpeakerMenuExpanded = true },
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) { Text("الصوت: ${viewModel.voiceTutSpeakerLabel()}", fontSize = 16.sp) }
+            DropdownMenu(
+                expanded = voiceTutSpeakerMenuExpanded,
+                onDismissRequest = { voiceTutSpeakerMenuExpanded = false }
+            ) {
+                Text(
+                    "رجالة 👨",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+                for (sp in VoiceTutTts.MALE_SPEAKERS) {
+                    DropdownMenuItem(
+                        text = { Text("${sp.arabicName} (${sp.name})", fontSize = 16.sp) },
+                        onClick = {
+                            viewModel.saveVoiceTutSpeaker(sp.name)
+                            voiceTutSpeakerMenuExpanded = false
+                        }
+                    )
+                }
+                Text(
+                    "ستات 👩",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+                for (sp in VoiceTutTts.FEMALE_SPEAKERS) {
+                    DropdownMenuItem(
+                        text = { Text("${sp.arabicName} (${sp.name})", fontSize = 16.sp) },
+                        onClick = {
+                            viewModel.saveVoiceTutSpeaker(sp.name)
+                            voiceTutSpeakerMenuExpanded = false
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("في البودكاست: المقدّم هو الصوت المختار، والضيف صوت من النوع المعاكس.", fontSize = 14.sp)
         }
         Spacer(Modifier.height(4.dp))
         Text("تلقائي = يجرب Gemini الأول ويبدل لوحده لو خلص أو وقع، وآخر بديل صوت النظام (مجاني وبلا حدود).", fontSize = 14.sp)

@@ -129,6 +129,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("voice_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("voice_provider", value).apply()
 
+    /** صوت VoiceTuT المختار (اسم إنجليزي من الـ 19 صوت) — فاضي = افتراضي النوع (محمد/ياسمين). (Build 59) */
+    var voiceTutSpeaker: String
+        get() = prefs.getString("voicetut_speaker", "") ?: ""
+        set(value) = prefs.edit().putString("voicetut_speaker", value).apply()
+
     /** عدد حروف مقطع الصوت الواحد (1500 / 2500 / 3500 / 5000) — الافتراضي 2500. (Build 53) */
     var ttsChunkChars: Int
         get() = prefs.getInt("tts_chunk_chars", 2500)
