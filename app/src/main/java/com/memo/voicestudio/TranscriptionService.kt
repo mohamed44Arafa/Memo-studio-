@@ -95,7 +95,11 @@ data class SpeechState(
  * (بيتنسخ لاسم ثابت عشان يتلاقى للتشغيل بعد ما التطبيق يتقفل ويتفتح تاني).
  */
 object SpeechStore {
+    /** ملف الصوت الواحد من النسخ القديمة (Build 54 وأقل) — للترحيل بس. (Build 55) */
     const val LAST_AUDIO_FILE = "last-speech.wav"
+    /** ملف لكل نوع — عشان الصوت العادي والبودكاست يفضلوا موجودين مع بعض. (Build 55) */
+    const val LAST_VOICE_AUDIO_FILE = "last-speech-voice.wav"
+    const val LAST_PODCAST_AUDIO_FILE = "last-speech-podcast.wav"
 
     private val _state = MutableStateFlow(SpeechState())
     val state: StateFlow<SpeechState> = _state.asStateFlow()
@@ -104,9 +108,13 @@ object SpeechStore {
         _state.value = transform(_state.value)
     }
 
-    fun saveAudio(context: Context, wav: File): File? {
+    /** اسم ملف الصوت المحفوظ حسب نوعه — منطق نقي بيتختبر لوحده. (Build 55) */
+    fun audioFileNameForKind(kind: String): String =
+        if (kind == "podcast") LAST_PODCAST_AUDIO_FILE else LAST_VOICE_AUDIO_FILE
+
+    fun saveAudio(context: Context, wav: File, kind: String = "voice"): File? {
         return try {
-            val dest = File(context.cacheDir, LAST_AUDIO_FILE)
+            val dest = File(context.cacheDir, audioFileNameForKind(kind))
             wav.copyTo(dest, overwrite = true)
             dest
         } catch (e: Exception) {
@@ -114,12 +122,36 @@ object SpeechStore {
         }
     }
 
-    fun loadLastAudio(context: Context): File? {
+    /** يقرأ الصوت المحفوظ لنوع معين — لو مفيش ملف للنوع ده، الصوت العادي
+     *  بيرجع لملف النسخ القديمة (الترحيل للي كان محفوظ قبل Build 55). (Build 55) */
+    fun loadAudio(context: Context, kind: String): File? {
+        return try {
+            val file = File(context.cacheDir, audioFileNameForKind(kind))
+            if (file.exists() && file.length() > 0) file
+            else if (kind != "podcast") loadLegacyAudio(context)
+            else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun loadLegacyAudio(context: Context): File? {
         return try {
             val file = File(context.cacheDir, LAST_AUDIO_FILE)
             if (file.exists() && file.length() > 0) file else null
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /** آخر صوت اتولد (الأحدث بين النوعين) — بيستخدمه استرجاع الفتح. (Build 55) */
+    fun loadLastAudio(context: Context): File? {
+        val voice = loadAudio(context, "voice")
+        val podcast = loadAudio(context, "podcast")
+        return when {
+            voice != null && podcast != null -> if (voice.lastModified() >= podcast.lastModified()) voice else podcast
+            voice != null -> voice
+            else -> podcast
         }
     }
 }
@@ -410,7 +442,7 @@ class TranscriptionService : Service() {
             )
             result
                 .onSuccess { wav ->
-                    val saved = SpeechStore.saveAudio(applicationContext, wav)
+                    val saved = SpeechStore.saveAudio(applicationContext, wav, kind)
                     // صوت جديد غير محفوظ — الحفظ القديم كان للصوت اللي قبله.
                     settings.isAudioSaved = false
                     val doneStatus = if (kind == "podcast") "خلص البودكاست ✔" else "خلص الصوت ✔"

@@ -450,17 +450,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (e is CancellationException) throw e
             }
         }
-        // لو صوت اتولد والتطبيق اتقفل واتفتح تاني، اعرض آخر ملف صوت محفوظ.
+        // لو صوت اتولد والتطبيق اتقفل واتفتح تاني، اعرض آخر ملفات الصوت المحفوظة
+        // (صوت عادي وبودكاست — خانة لكل نوع). (Build 55)
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val lastAudio = SpeechStore.loadLastAudio(getApplication())
-                if (lastAudio != null && !SpeechStore.state.value.running && settings.isAudioSaved) {
+                val voice = SpeechStore.loadAudio(getApplication(), "voice")
+                val podcast = SpeechStore.loadAudio(getApplication(), "podcast")
+                if ((voice != null || podcast != null) && !SpeechStore.state.value.running && settings.isAudioSaved) {
                     // (Build 46: النص المحفوظ مع الصوت بيرجع معاه في خانة النص.)
                     val savedText = try { savedSpeechTextFile.readText().trim() } catch (e: Exception) { "" }
                     withContext(Dispatchers.Main) {
-                        audioFile = lastAudio
+                        voiceAudioFile = voice
+                        podcastAudioFile = podcast
+                        audioFile = SpeechStore.loadLastAudio(getApplication())
                         speakStatus = "الصوت جاهز ✔ — اضغط تشغيل"
-                        if (savedText.isNotBlank()) speakText = TextFieldValue(savedText)
+                        if (savedText.isNotBlank()) onSpeakTextChanged(TextFieldValue(savedText))
                     }
                 }
             } catch (e: Exception) {
@@ -481,7 +485,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 speakChunkTotal = state.totalChunks
                 if (state.provider.isNotBlank()) activeVoiceProvider = state.provider
                 if (state.audioPath.isNotBlank()) {
-                    audioFile = File(state.audioPath)
+                    onNewAudioFile(File(state.audioPath), state.kind)
                 }
                 hasSpeechPartial = state.hasPartial
                 speechPartialCompleted = state.partialCompleted
@@ -675,7 +679,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun useTranscriptionAsSpeakText() {
         if (transResult.isNotBlank()) {
-            speakText = TextFieldValue(transResult)
+            onSpeakTextChanged(TextFieldValue(transResult))
             clearLoadedFile()
         }
     }
@@ -702,6 +706,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** نص شاشة النطق مع مكان المؤشر/التحديد — عشان "اقرأ من أي حتة" (Build 53):
      *  التحديد والمؤشر بيتتبعوا هنا مش في الشاشة بس. */
     var speakText by mutableStateOf(TextFieldValue(""))
+    /** نص مؤكد لقطه لحظة ما المستخدم حدد جزء أو حط المؤشر — التوليد بيقرأ منه
+     *  حتى لو التحديد اتلغى بعد كده (بعض الكيبوردات بتصفّر التحديد عند إغلاقها،
+     *  فالتوليد كان بيرجع للنص كله رغم إن التلميح كان صح). (Build 55) */
+    var pendingSpeakText by mutableStateOf<String?>(null)
+        private set
+
+    /** النص الفعلي لقيمة خانة معينة — نفس قواعد effectiveSpeakText بس على قيمة
+     *  متبعتة مش على الحالة الحية. (منطق نقي بيتختبر لوحده.) */
+    private fun effectiveTextOf(value: TextFieldValue): String {
+        val full = value.text
+        val sel = value.selection
+        val start = minOf(sel.start, sel.end).coerceIn(0, full.length)
+        val end = maxOf(sel.start, sel.end).coerceIn(0, full.length)
+        return when {
+            start != end -> full.substring(start, end)
+            start > 0 && start < full.length -> full.substring(start)
+            else -> full
+        }
+    }
+
+    /** فيه تحديد أو مؤشر نشط في قيمة خانة معينة. (منطق نقي بيتختبر لوحده.) */
+    private fun hasSelectionIn(value: TextFieldValue): Boolean {
+        val full = value.text
+        val sel = value.selection
+        val start = minOf(sel.start, sel.end)
+        val end = maxOf(sel.start, sel.end)
+        return (start != end) || (start > 0 && start < full.length)
+    }
+
+    /** نقطة الدخول الوحيدة لتغيير نص خانة النطق — من الكتابة أو أي تحميل برمجي.
+     *  لو النص اتغير، اللقطة بتتحسب من القيمة الجديدة (تحديد نشط → لقطة جديدة،
+     *  غير كده → بتتمسح)؛ لو التحديد بس هو اللي اتغير، التحديد النشط بيعمل لقطة
+     *  جديدة، أما انهيار التحديد لـ 0 أو لآخر النص فبيحافظ على اللقطة القديمة —
+     *  ده اللي بيحصل لما الكيبورد يتقفل بعد ما المستخدم يحط المؤشر. (Build 55) */
+    fun onSpeakTextChanged(value: TextFieldValue) {
+        val textChanged = value.text != speakText.text
+        speakText = value
+        pendingSpeakText = when {
+            textChanged -> if (hasSelectionIn(value)) effectiveTextOf(value).trim().takeIf { it.isNotBlank() } else null
+            hasSelectionIn(value) -> effectiveTextOf(value).trim().takeIf { it.isNotBlank() }
+            else -> pendingSpeakText
+        }
+    }
+
     /** حجم مقطع الصوت (من الإعدادات) — بيتبعت للسيرفس مع كل توليد. (Build 53) */
     var ttsChunkChars by mutableStateOf(settings.ttsChunkChars)
         private set
@@ -715,30 +763,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      *  ولو حاطط المؤشر في نص النص يتقرأ من المؤشر لآخر النص، غير كده النص كله.
      *  (المؤشر في آخر النص بالظبط بيتعامل زي "النص كله" — ده الوضع الافتراضي
      *  بعد تحميل ملف، فمينفعش يطلع فاضي.) */
-    fun effectiveSpeakText(): String {
-        val full = speakText.text
-        val sel = speakText.selection
-        val start = minOf(sel.start, sel.end).coerceIn(0, full.length)
-        val end = maxOf(sel.start, sel.end).coerceIn(0, full.length)
-        return when {
-            start != end -> full.substring(start, end)
-            start > 0 && start < full.length -> full.substring(start)
-            else -> full
-        }
-    }
+    fun effectiveSpeakText(): String = effectiveTextOf(speakText)
 
     /** فيه تحديد أو مؤشر نشط في خانة النص — لرسالة التلميح تحت الخانة. */
-    fun hasSpeakSelection(): Boolean {
-        val full = speakText.text
-        val sel = speakText.selection
-        val start = minOf(sel.start, sel.end)
-        val end = maxOf(sel.start, sel.end)
-        return (start != end) || (start > 0 && start < full.length)
-    }
+    fun hasSpeakSelection(): Boolean = hasSelectionIn(speakText)
 
     /** أول 40 حرف من النص اللي هيتولد صوته فعلًا — للتلميح تحت الخانة،
-     *  عشان المستخدم يشوف بعينه المؤشر اتلقط ولا لأ. (Build 54) */
+     *  عشان المستخدم يشوف بعينه المؤشر اتلقط ولا لأ. (Build 55: اللقطة أولاً.) */
     fun speakPreview(): String {
+        val snap = pendingSpeakText?.trim()
+        if (!snap.isNullOrBlank()) return snap.take(40) + "…"
         if (!hasSpeakSelection()) return ""
         return effectiveSpeakText().trim().take(40) + "…"
     }
@@ -763,6 +797,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var audioFile by mutableStateOf<File?>(null)
         private set
+    /** الصوت العادي والبودكاست — خانة لكل نوع عشان توليد واحد ميمسحش التاني. (Build 55) */
+    var voiceAudioFile by mutableStateOf<File?>(null)
+        private set
+    var podcastAudioFile by mutableStateOf<File?>(null)
+        private set
+
+    /** يوجّه صوت جديد لخانته حسب نوعه ("voice"/"podcast") ويخليه الصوت الحالي. (Build 55) */
+    private fun onNewAudioFile(file: File, kind: String) {
+        audioFile = file
+        if (kind == "podcast") podcastAudioFile = file else voiceAudioFile = file
+    }
     var isPlaying by mutableStateOf(false)
         private set
     /** التشغيل متوقف مؤقتًا — «تشغيل» بعدها يكمّل من نفس المكان مش من الأول. (Build 54) */
@@ -791,7 +836,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startSpeech(resume: Boolean) {
         if (!resume) {
-            val text = effectiveSpeakText().trim()
+            // (Build 55: اللقطة أولاً — التحديد الحي ممكن يكون اتلغى لما الكيبورد اتقفل.)
+            val text = pendingSpeakText?.takeIf { it.isNotBlank() } ?: effectiveSpeakText().trim()
             if (text.isBlank()) {
                 speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."
                 return
@@ -809,7 +855,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.Main) { speakStatus = "مفيش توليد ناقص تكمّله" }
                 return@launch
             }
-            val text = partial?.text?.trim().orEmpty().ifBlank { effectiveSpeakText().trim() }
+            // (Build 55: التوليد الجديد بيقرأ من اللقطة؛ الاستكمال بيقرأ من الحالة
+            // المحفوظة بس، ولو نصها فاضي بيرجع للنص الحي مش للقطة.)
+            val text = partial?.text?.trim().orEmpty().ifBlank {
+                if (resume) effectiveSpeakText().trim()
+                else pendingSpeakText?.takeIf { it.isNotBlank() } ?: effectiveSpeakText().trim()
+            }
             if (text.isBlank()) {
                 withContext(Dispatchers.Main) { speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً." }
                 return@launch
@@ -833,7 +884,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 speakStatus = "بنبدأ…"
                 // (Build 52: الاستكمال — حط النص المحفوظ في الخانة،
                 // وصفّر علامة الناقص عند بدء توليد جديد.)
-                if (resume) speakText = TextFieldValue(text)
+                if (resume) onSpeakTextChanged(TextFieldValue(text))
                 if (!resume) {
                     hasSpeechPartial = false
                     speechPartialCompleted = 0
@@ -846,6 +897,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasGeneratedSpeech = true
                 // توليد الصوت بيشتغل في فورجراوند سيرفس عشان يكمّل في الخلفية.
                 // لو السيرفس مقدرش يبدأ، نرجّع الحالة بدل ما الشاشة تفضل تلف على الفاضي.
+                // (Build 55: اللقطة اتستخدمت خلاص — متسربش لتوليد بعد كده.)
+                pendingSpeakText = null
                 try {
                     TranscriptionService.startSpeech(
                         getApplication(), inputFile, voiceName, languageCode(), style, gender, resume
@@ -871,7 +924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         speakChunkCurrent = st.currentChunk
                         speakChunkTotal = st.totalChunks
                         if (st.provider.isNotBlank()) activeVoiceProvider = st.provider
-                        if (st.audioPath.isNotBlank()) audioFile = File(st.audioPath)
+                        if (st.audioPath.isNotBlank()) onNewAudioFile(File(st.audioPath), st.kind)
                         hasSpeechPartial = st.hasPartial
                         speechPartialCompleted = st.partialCompleted
                         speechPartialTotal = st.partialTotal
@@ -904,6 +957,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val file = audioFile ?: playingFile ?: return
+        playFileFresh(file)
+    }
+
+    /** يشغّل ملف من قائمة «الصوتيات» (صوت عادي أو بودكاست) ويخليه الصوت الحالي
+     *  عشان «حمّل الصوت» و«حفظ في التطبيق» يشتغلوا عليه. (Build 55) */
+    fun playAudioFile(file: File) {
+        if (isPlaying && playingFile == file) {
+            pauseAudio()
+            return
+        }
+        if (isPaused && playingFile == file) {
+            playAudio()
+            return
+        }
+        audioFile = file
         playFileFresh(file)
     }
 
@@ -1068,7 +1136,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val text = PdfText.extractText(getApplication(), file)
             if (!text.isNullOrBlank() && text.trim().length >= 100) {
                 withContext(Dispatchers.Main) {
-                    speakText = TextFieldValue(text.trim())
+                    onSpeakTextChanged(TextFieldValue(text.trim()))
                     speakStatus = "اتقرأ النص من PDF ✔"
                     isExtracting = false
                 }
@@ -1104,7 +1172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) {
                 isExtracting = false
                 if (out.isNotBlank()) {
-                    speakText = TextFieldValue(out.toString().trim())
+                    onSpeakTextChanged(TextFieldValue(out.toString().trim()))
                     speakStatus = "اتقرأ النص من صفحات PDF ✔"
                 } else if (ocrFailed.get()) {
                     speakStatus = "خدمة القراءة مشغولة دلوقتي — جرّب تاني بعد شوية"
@@ -1134,7 +1202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (it.isBlank()) {
                             speakStatus = "مفيش نص واضح في الصورة — جرّب صورة أوضح"
                         } else {
-                            speakText = TextFieldValue(it)
+                            onSpeakTextChanged(TextFieldValue(it))
                             speakStatus = "اتقرأ النص من الصورة ✔"
                         }
                     }
@@ -1161,7 +1229,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadAudio(context: Context): String {
         val file = audioFile ?: return "مفيش صوت جاهز للتحميل"
         return try {
-            val name = "voice_${System.currentTimeMillis()}.wav"
+            // (Build 55: اسم الملف بيوضّح نوع الصوت — اللي اتولد أو اتشغّل آخر مرة.)
+            val prefix = if (file == podcastAudioFile) "podcast" else "voice"
+            val name = "${prefix}_${System.currentTimeMillis()}.wav"
             saveBytesToDownloads(context, name, "audio/x-wav", file.readBytes())
                 ?: "مش قادر أحفظ الصوت"
         } catch (e: Exception) {

@@ -123,7 +123,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         input.readBytes().toString(Charsets.UTF_8)
                     } ?: ""
                     withContext(Dispatchers.Main) {
-                        viewModel.speakText = TextFieldValue(text)
+                        viewModel.onSpeakTextChanged(TextFieldValue(text))
                         viewModel.markLoadedFile(name, "file")
                     }
                 }
@@ -136,7 +136,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         if (text.isBlank()) {
                             viewModel.setSpeakStatusMessage("مش قادر أقرأ نص من ملف الوورد ده")
                         } else {
-                            viewModel.speakText = TextFieldValue(text)
+                            viewModel.onSpeakTextChanged(TextFieldValue(text))
                             viewModel.markLoadedFile(name, "file")
                         }
                     }
@@ -166,13 +166,14 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
 
         OutlinedTextField(
             value = viewModel.speakText,
-            onValueChange = { viewModel.speakText = it },
+            onValueChange = { viewModel.onSpeakTextChanged(it) },
             label = { Text("اكتب أو الصق النص هنا") },
             modifier = Modifier.fillMaxWidth().height(180.dp)
         )
         // (Build 54: "اقرأ من أي حتة" — التلميح بيوري النص اللي هيتقرأ فعلًا،
         // عشان يبان على الشاشة المؤشر اتلقط ولا لأ.)
-        if (viewModel.hasSpeakSelection()) {
+        // (Build 55: التلميح بيظهر كمان لو فيه لقطة محفوظة حتى لو التحديد اتلغى.)
+        if (viewModel.pendingSpeakText != null || viewModel.hasSpeakSelection()) {
             Text(
                 "هقرأ من هنا: \"${viewModel.speakPreview()}",
                 fontSize = 14.sp,
@@ -460,6 +461,44 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().height(52.dp)
                 ) { Text(if (viewModel.isAudioSaved) "✔ محفوظ في التطبيق" else "💾 حفظ في التطبيق", fontSize = 16.sp) }
             }
+        }
+
+        // (Build 55: الصوتيات — الصوت العادي والبودكاست في خانة لكل نوع،
+        // توليد واحد ميمسحش التاني. التشغيل من هنا بيخلي الصوت ده الحالي
+        // عشان «حمّل الصوت» و«حفظ في التطبيق» يشتغلوا عليه.)
+        if (viewModel.voiceAudioFile != null || viewModel.podcastAudioFile != null) {
+            Spacer(Modifier.height(20.dp))
+            Text("الصوتيات", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            if (viewModel.voiceAudioFile != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🔊 صوت عادي", fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { viewModel.voiceAudioFile?.let { viewModel.playAudioFile(it) } },
+                        modifier = Modifier.height(48.dp)
+                    ) { Text("تشغيل ▶", fontSize = 16.sp) }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (viewModel.podcastAudioFile != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🎙️ بودكاست", fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { viewModel.podcastAudioFile?.let { viewModel.playAudioFile(it) } },
+                        modifier = Modifier.height(48.dp)
+                    ) { Text("تشغيل ▶", fontSize = 16.sp) }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            Text("«حمّل الصوت ⬇» و«حفظ في التطبيق» بيشتغلوا على آخر صوت شغّلته من القائمة.", fontSize = 14.sp)
         }
 
         if (viewModel.apiKey.isBlank()) {
