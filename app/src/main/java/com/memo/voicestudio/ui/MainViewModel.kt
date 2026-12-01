@@ -243,6 +243,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun effectiveVoiceProvider(): String = when (voiceProvider) {
         "gemini" -> if (apiKey.isNotBlank() || apiKey2.isNotBlank()) "gemini" else "auto"
         "edge" -> "edge"
+        // (Build 58: VoiceTuT من غير مفتاح — زي Edge.)
+        "voicetut" -> "voicetut"
         "azure" -> if (azureApiKey.isNotBlank()) "azure" else "auto"
         "elevenlabs" -> if (elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()) "elevenlabs" else "auto"
         "cartesia" -> if (cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()) "cartesia" else "auto"

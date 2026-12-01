@@ -175,6 +175,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
             // (Build 56: عدّاد كتابة حوار البودكاست بـ OpenRouter.)
             Text("• كتابة حوار OpenRouter: ${usage.openRouterScriptRequestsToday()} طلبات", fontSize = 16.sp)
             Text("• صوت Cartesia: ${usage.cartesiaCharsThisMonth()} / 20,000 حرف الشهر ده", fontSize = 16.sp)
+            // (Build 58: عدّاد طلبات VoiceTuT.)
+            Text("• صوت VoiceTuT: ${usage.voiceTutRequestsToday()} طلبات النهاردة", fontSize = 16.sp)
             val elevenBalance = viewModel.elevenLabsBalance
             Text(
                 "• صوت ElevenLabs: " + when {
@@ -601,6 +603,17 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 selected = viewModel.effectiveVoiceProvider() == "system",
                 onClick = { viewModel.saveVoiceProvider("system") },
                 label = { Text("صوت النظام", fontSize = 16.sp) }
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // (Build 58: VoiceTuT — صوت مصري من صفحة تجربة HuggingFace، من غير مفتاح.
+            // يدوي بس — مش في السلسلة التلقائية. الصفحة ممكن تنام أو تفشل،
+            // ولو حصل السلسلة بتبدّل لوحدها للمزود اللي بعده.)
+            FilterChip(
+                selected = viewModel.effectiveVoiceProvider() == "voicetut",
+                onClick = { viewModel.saveVoiceProvider("voicetut") },
+                label = { Text("VoiceTuT", fontSize = 16.sp) }
             )
         }
         Spacer(Modifier.height(4.dp))

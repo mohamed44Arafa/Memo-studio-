@@ -113,6 +113,10 @@ class GeminiRepository(private val context: Context) {
     // (Build 53: Edge TTS — مزوّد صوت تجريبي من غير مفتاح.)
     private val edgeTts = EdgeTts(http, context.cacheDir)
 
+    // (Build 58: VoiceTuT — صوت مصري من صفحة تجربة HuggingFace، من غير مفتاح.
+    // يدوي بس، مش في السلسلة التلقائية.)
+    private val voiceTutTts = VoiceTutTts()
+
     // (Build 54: عدّادات استهلاك المزودين — بتتعدّ بس لما الطلب ينجح فعلاً.)
     val usage = UsageStore(context)
 
@@ -210,6 +214,7 @@ class GeminiRepository(private val context: Context) {
             "elevenlabs" -> "ElevenLabs"
             "cartesia" -> "Cartesia"
             "edge" -> "Edge TTS"
+            "voicetut" -> "VoiceTuT"
             "system" -> "صوت النظام"
             else -> provider
         }
@@ -946,11 +951,18 @@ class GeminiRepository(private val context: Context) {
             effectiveVoiceProvider,
             // (Build 53: ترتيب الصوت — Gemini (4 موديلات) وبعدين Edge، وبعدين Azure
             // (لو متظبط — مش متظبط عند ميمو) وبعدين ElevenLabs وCartesia، وآخر بديل صوت النظام.)
-            listOf("gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
+            // (Build 58: VoiceTuT يدوي بس — مش في السلسلة التلقائية؛ لما ميمو يختاره
+            // يدويًا بيتحط الأول، وبعده باقي المزودين بالترتيب الافتراضي كبدائل.)
+            if (effectiveVoiceProvider == "voicetut")
+                listOf("voicetut", "gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
+            else
+                listOf("gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
         ) { provider ->
             when (provider) {
                 "gemini" -> apiKey.isNotBlank() || apiKey2.isNotBlank()
                 "edge" -> true
+                // (Build 58: VoiceTuT — صفحة تجربة HuggingFace، من غير مفتاح.)
+                "voicetut" -> true
                 "azure" -> azureApiKey.isNotBlank()
                 "elevenlabs" -> elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()
                 "cartesia" -> cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()
@@ -1108,6 +1120,8 @@ class GeminiRepository(private val context: Context) {
                     }
                     // (Build 53: Edge TTS — صوت سلمى/شاكر من غير مفتاح، بعد موديلات Gemini.)
                     "edge" -> edgeTts.speakChunk(chunk, gender)
+                    // (Build 58: VoiceTuT — صوت مصري من صفحة التجربة، يدوي بس.)
+                    "voicetut" -> voiceTutTts.speakChunk(chunk, gender).also { usage.recordVoiceTutRequest() }
                     "azure" -> {
                         val azureVoice = if (gender == "male") AZURE_EG_MALE_VOICE else AZURE_EG_FEMALE_VOICE
                         speakChunkWithAzure(chunk, azureVoice, azureApiKey, azureRegion, style)
@@ -1279,6 +1293,9 @@ class GeminiRepository(private val context: Context) {
                     // (Build 53: Edge TTS للبودكاست — كل سطر بصوت Edge المناسب لدوره
                     // (المقدّم سلمى، الضيف شاكر)، زي Azure بالظبط.)
                     "edge" -> speakPodcastChunkWithEdge(chunk)
+                    // (Build 58: VoiceTuT للبودكاست — كل سطر بصوت VoiceTuT المناسب لدوره
+                    // (المقدّم ياسمين، الضيف محمد).)
+                    "voicetut" -> speakPodcastChunkWithVoiceTut(chunk)
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey, elevenLabsApiKey2)
                     "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey, cartesiaApiKey2)
@@ -1729,6 +1746,23 @@ class GeminiRepository(private val context: Context) {
             }
             if (spoken.isBlank()) continue
             out.write(edgeTts.speakChunk(spoken, gender))
+        }
+        return out.toByteArray()
+    }
+
+    /** بودكاست مع VoiceTuT — كل سطر بصوت VoiceTuT المناسب لدوره (المقدّم ياسمين، الضيف محمد). */
+    private suspend fun speakPodcastChunkWithVoiceTut(chunk: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        for (line in chunk.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isBlank()) continue
+            val (gender, spoken) = when {
+                trimmed.startsWith("Speaker1:") -> "female" to trimmed.removePrefix("Speaker1:").trim()
+                trimmed.startsWith("Speaker2:") -> "male" to trimmed.removePrefix("Speaker2:").trim()
+                else -> continue
+            }
+            if (spoken.isBlank()) continue
+            out.write(voiceTutTts.speakChunk(spoken, gender).also { usage.recordVoiceTutRequest() })
         }
         return out.toByteArray()
     }

@@ -124,7 +124,7 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("transcription_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("transcription_provider", value).apply()
 
-    /** مزود الصوت المختار يدويًا: "auto" أو "gemini" أو "edge" أو "azure" أو "elevenlabs" أو "cartesia" أو "system" */
+    /** مزود الصوت المختار يدويًا: "auto" أو "gemini" أو "edge" أو "voicetut" أو "azure" أو "elevenlabs" أو "cartesia" أو "system" */
     var voiceProvider: String
         get() = prefs.getString("voice_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("voice_provider", value).apply()

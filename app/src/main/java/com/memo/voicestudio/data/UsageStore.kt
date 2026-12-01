@@ -123,6 +123,11 @@ class UsageStore(context: Context) {
     fun openRouterScriptRequestsToday(): Int =
         prefs.getInt("openrouter_script_${dayKey()}", 0)
 
+    /** مقطع صوت نجح بـ VoiceTuT — بنعدّ الطلبات (صفحة تجربة مجانية، من غير ليمت معلن — ممكن تنام أو تخلص حصتها). (Build 58) */
+    fun recordVoiceTutRequest() = addInt("voicetut_requests_${dayKey()}", 1)
+    fun voiceTutRequestsToday(): Int =
+        prefs.getInt("voicetut_requests_${dayKey()}", 0)
+
     /** تصفير كل العدّادات (يدوي بس — لما ميمو يغيّر مفتاح ويحب يبدأ العدّ من صفر). */
     fun resetAll() {
         prefs.edit().clear().apply()
