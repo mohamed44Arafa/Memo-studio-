@@ -270,4 +270,32 @@ object AudioUtils {
         writeInt(40, pcm.size)
         return header + pcm
     }
+
+    /** يعيد عيّنة PCM أحادي 16-bit إلى 24kHz باستيفاء خطي
+     *  (لو التردد أصلاً 24kHz، بيرجّع البايتات زي ما هي — نفس منطق
+     *  systemWavToPcm القديم، متشارك هنا عشان Edge TTS يستخدمه كمان). */
+    fun resamplePcm16MonoTo24k(mono: ShortArray, sampleRate: Int): ByteArray {
+        if (sampleRate == 24000) {
+            val out = ByteArray(mono.size * 2)
+            for (i in mono.indices) {
+                out[i * 2] = (mono[i].toInt() and 0xFF).toByte()
+                out[i * 2 + 1] = (mono[i].toInt() shr 8).toByte()
+            }
+            return out
+        }
+        val ratio = sampleRate.toDouble() / 24000.0
+        val outFrames = (mono.size / ratio).toInt().coerceAtLeast(1)
+        val out = ByteArray(outFrames * 2)
+        for (i in 0 until outFrames) {
+            val srcPos = i * ratio
+            val idx = srcPos.toInt().coerceAtMost(mono.size - 1)
+            val frac = srcPos - idx
+            val s0 = mono[idx].toInt()
+            val s1 = mono[(idx + 1).coerceAtMost(mono.size - 1)].toInt()
+            val v = (s0 + ((s1 - s0) * frac)).toInt().coerceIn(-32768, 32767)
+            out[i * 2] = (v and 0xFF).toByte()
+            out[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        return out
+    }
 }

@@ -327,11 +327,14 @@ class TranscriptionService : Service() {
             )
             result
                 .onSuccess { text ->
-                    TranscriptionStore.saveResult(applicationContext, text)
+                    // (Build 53: نتيجة فاضية (مثلاً ملف موسيقى من غير كلام) تتعرض برسالة
+                    // واضحة بدل نص فاضي — "مفيش كلام واضح".)
+                    val displayText = text.ifBlank { "مفيش كلام واضح" }
+                    TranscriptionStore.saveResult(applicationContext, displayText)
                     // نتيجة جديدة غير محفوظة — الحفظ القديم كان للنص اللي قبله.
                     settings.isTranscriptionSaved = false
                     TranscriptionStore.update {
-                        it.copy(running = false, status = "خلص التفريغ ✔", result = text)
+                        it.copy(running = false, status = "خلص التفريغ ✔", result = displayText)
                     }
                     finishWithNotification("اكتمل التفريغ ✔", "اضغط لعرض النص")
                     delay(3000)
@@ -401,7 +404,9 @@ class TranscriptionService : Service() {
                     SpeechStore.update { it.copy(phase = phase, currentChunk = current, totalChunks = total) }
                     updateNotification()
                 },
-                resumeState = resumePartial
+                resumeState = resumePartial,
+                // (Build 53: حجم المقطع من الإعدادات.)
+                ttsChunkChars = settings.ttsChunkChars
             )
             result
                 .onSuccess { wav ->

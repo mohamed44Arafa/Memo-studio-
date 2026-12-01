@@ -94,10 +94,15 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("transcription_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("transcription_provider", value).apply()
 
-    /** مزود الصوت المختار يدويًا: "auto" أو "gemini" أو "azure" أو "elevenlabs" أو "cartesia" */
+    /** مزود الصوت المختار يدويًا: "auto" أو "gemini" أو "edge" أو "azure" أو "elevenlabs" أو "cartesia" أو "system" */
     var voiceProvider: String
         get() = prefs.getString("voice_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("voice_provider", value).apply()
+
+    /** عدد حروف مقطع الصوت الواحد (1500 / 2500 / 3500 / 5000) — الافتراضي 2500. (Build 53) */
+    var ttsChunkChars: Int
+        get() = prefs.getInt("tts_chunk_chars", 2500)
+        set(value) = prefs.edit().putInt("tts_chunk_chars", value).apply()
 
     /** قارئ الصور المختار يدويًا: "auto" أو "gemini" أو "ocrspace" */
     var ocrReader: String

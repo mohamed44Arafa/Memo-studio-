@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,7 +122,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         input.readBytes().toString(Charsets.UTF_8)
                     } ?: ""
                     withContext(Dispatchers.Main) {
-                        viewModel.speakText = text
+                        viewModel.speakText = TextFieldValue(text)
                         viewModel.markLoadedFile(name, "file")
                     }
                 }
@@ -134,7 +135,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         if (text.isBlank()) {
                             viewModel.setSpeakStatusMessage("مش قادر أقرأ نص من ملف الوورد ده")
                         } else {
-                            viewModel.speakText = text
+                            viewModel.speakText = TextFieldValue(text)
                             viewModel.markLoadedFile(name, "file")
                         }
                     }
@@ -168,6 +169,15 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             label = { Text("اكتب أو الصق النص هنا") },
             modifier = Modifier.fillMaxWidth().height(180.dp)
         )
+        // (Build 53: "اقرأ من أي حتة" — لو محدد جزء بإصبعه أو حاطط المؤشر في نص النص،
+        // زرار التوليد هيقرأ من المكان اللي حدده مش النص كله.)
+        if (viewModel.hasSpeakSelection()) {
+            Text(
+                "هقرأ من المكان اللي حددته ↖",
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
         Spacer(Modifier.height(12.dp))
 
         Row(
@@ -364,7 +374,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("إيقاف ✕", fontSize = 16.sp) }
         }
 
-        if (!viewModel.isSpeaking && !viewModel.isExtracting && viewModel.hasGeneratedSpeech && viewModel.speakText.isNotBlank()) {
+        if (!viewModel.isSpeaking && !viewModel.isExtracting && viewModel.hasGeneratedSpeech && viewModel.speakText.text.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
                 onClick = { viewModel.speak() },

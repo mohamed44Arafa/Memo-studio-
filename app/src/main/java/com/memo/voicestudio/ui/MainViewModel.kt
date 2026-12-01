@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.memo.voicestudio.TranscriptionService
@@ -171,6 +172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** المزود الفعّال للصوت: لو المختار مفتاحه اتمسح، يرجع تلقائي. */
     fun effectiveVoiceProvider(): String = when (voiceProvider) {
         "gemini" -> if (apiKey.isNotBlank()) "gemini" else "auto"
+        "edge" -> "edge"
         "azure" -> if (azureApiKey.isNotBlank()) "azure" else "auto"
         "elevenlabs" -> if (elevenLabsApiKey.isNotBlank()) "elevenlabs" else "auto"
         "cartesia" -> if (cartesiaApiKey.isNotBlank()) "cartesia" else "auto"
@@ -457,7 +459,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     withContext(Dispatchers.Main) {
                         audioFile = lastAudio
                         speakStatus = "الصوت جاهز ✔ — اضغط تشغيل"
-                        if (savedText.isNotBlank()) speakText = savedText
+                        if (savedText.isNotBlank()) speakText = TextFieldValue(savedText)
                     }
                 }
             } catch (e: Exception) {
@@ -572,8 +574,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 TranscriptionStore.saveResult(getApplication(), text)
                 withContext(Dispatchers.Main) {
-                    transResult = text
-                    sharedText = text
+                    // (Build 53: نتيجة فاضية تتعرض "مفيش كلام واضح" بدل نص فاضي.)
+                    val displayText = text.ifBlank { "مفيش كلام واضح" }
+                    transResult = displayText
+                    sharedText = displayText
                     transStatus = if (fromListening) "خلص التفريغ ✔ (من الاستماع للفيديو)" else "خلص التفريغ ✔ (من كابشن الفيديو)"
                     isTranscribing = false
                     // نص جديد غير محفوظ — الحفظ القديم كان للنص اللي قبله.
@@ -596,9 +600,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** يوقف المهمة الشغالة (تفريغ أو توليد صوت أو استخراج نص) — بيبعت أمر إلغاء للسيرفس، أو يلغي مهمة الاستخراج. */
+    /** يوقف المهمة الشغالة (تفريغ أو توليد صوت أو استخراج نص) — بيبعت أمر إلغاء للسيرفس، أو يلغي مهمة الاستخراج.
+     *  (Build 53: إلغاء مراقب الصوت هنا اتشال — كان بيقتل الحلقة اللي بتنسخ حالة
+     *  السيرفس للشاشة كل ثانية، فبعد الإيقاف اليدوي hasPartial=true ماكانتش
+     *  بتوصل أبدًا وزرار «كمّل» ماكانش بيظهر. المراقب بيقف لوحده لما المهمة تخلص.) */
     fun cancelCurrentJob() {
-        speechWatchJob?.cancel()
         if (isExtracting) {
             cancelExtraction()
         } else if (linkJob?.isActive == true) {
@@ -650,7 +656,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // (Build 46: الحفظ بيحفظ النص كمان مش الصوت بس — بيتكتب في ملف جنب الصوت،
         // وبيترجع معاه لما التطبيق يتفتح تاني.)
         if (isAudioSaved) {
-            val textToSave = speakText.trim()
+            val textToSave = speakText.text.trim()
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     if (textToSave.isNotBlank()) savedSpeechTextFile.writeText(textToSave)
@@ -668,7 +674,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun useTranscriptionAsSpeakText() {
         if (transResult.isNotBlank()) {
-            speakText = transResult
+            speakText = TextFieldValue(transResult)
             clearLoadedFile()
         }
     }
@@ -692,7 +698,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- النطق ----------
-    var speakText by mutableStateOf("")
+    /** نص شاشة النطق مع مكان المؤشر/التحديد — عشان "اقرأ من أي حتة" (Build 53):
+     *  التحديد والمؤشر بيتتبعوا هنا مش في الشاشة بس. */
+    var speakText by mutableStateOf(TextFieldValue(""))
+    /** حجم مقطع الصوت (من الإعدادات) — بيتبعت للسيرفس مع كل توليد. (Build 53) */
+    var ttsChunkChars by mutableStateOf(settings.ttsChunkChars)
+        private set
+
+    fun saveTtsChunkChars(value: Int) {
+        ttsChunkChars = value
+        settings.ttsChunkChars = value
+    }
+
+    /** النص الفعلي اللي هيتولد صوته: لو المستخدم محدد جزء بإصبعه يتقرأ الجزء ده بس،
+     *  ولو حاطط المؤشر في نص النص يتقرأ من المؤشر لآخر النص، غير كده النص كله.
+     *  (المؤشر في آخر النص بالظبط بيتعامل زي "النص كله" — ده الوضع الافتراضي
+     *  بعد تحميل ملف، فمينفعش يطلع فاضي.) */
+    fun effectiveSpeakText(): String {
+        val full = speakText.text
+        val sel = speakText.selection
+        val start = minOf(sel.start, sel.end).coerceIn(0, full.length)
+        val end = maxOf(sel.start, sel.end).coerceIn(0, full.length)
+        return when {
+            start != end -> full.substring(start, end)
+            start > 0 && start < full.length -> full.substring(start)
+            else -> full
+        }
+    }
+
+    /** فيه تحديد أو مؤشر نشط في خانة النص — لرسالة التلميح تحت الخانة. */
+    fun hasSpeakSelection(): Boolean {
+        val full = speakText.text
+        val sel = speakText.selection
+        val start = minOf(sel.start, sel.end)
+        val end = maxOf(sel.start, sel.end)
+        return (start != end) || (start > 0 && start < full.length)
+    }
     var speakStatus by mutableStateOf("")
         private set
     var isSpeaking by mutableStateOf(false)
@@ -726,7 +767,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startSpeech(resume: Boolean) {
         if (!resume) {
-            val text = speakText.trim()
+            val text = effectiveSpeakText().trim()
             if (text.isBlank()) {
                 speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."
                 return
@@ -744,7 +785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.Main) { speakStatus = "مفيش توليد ناقص تكمّله" }
                 return@launch
             }
-            val text = partial?.text?.trim().orEmpty().ifBlank { speakText.trim() }
+            val text = partial?.text?.trim().orEmpty().ifBlank { effectiveSpeakText().trim() }
             if (text.isBlank()) {
                 withContext(Dispatchers.Main) { speakStatus = "مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً." }
                 return@launch
@@ -768,7 +809,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 speakStatus = "بنبدأ…"
                 // (Build 52: الاستكمال — حط النص المحفوظ في الخانة،
                 // وصفّر علامة الناقص عند بدء توليد جديد.)
-                if (resume) speakText = text
+                if (resume) speakText = TextFieldValue(text)
                 if (!resume) {
                     hasSpeechPartial = false
                     speechPartialCompleted = 0
@@ -876,7 +917,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val text = PdfText.extractText(getApplication(), file)
             if (!text.isNullOrBlank() && text.trim().length >= 100) {
                 withContext(Dispatchers.Main) {
-                    speakText = text.trim()
+                    speakText = TextFieldValue(text.trim())
                     speakStatus = "اتقرأ النص من PDF ✔"
                     isExtracting = false
                 }
@@ -912,7 +953,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) {
                 isExtracting = false
                 if (out.isNotBlank()) {
-                    speakText = out.toString().trim()
+                    speakText = TextFieldValue(out.toString().trim())
                     speakStatus = "اتقرأ النص من صفحات PDF ✔"
                 } else if (ocrFailed.get()) {
                     speakStatus = "خدمة القراءة مشغولة دلوقتي — جرّب تاني بعد شوية"
@@ -942,7 +983,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (it.isBlank()) {
                             speakStatus = "مفيش نص واضح في الصورة — جرّب صورة أوضح"
                         } else {
-                            speakText = it
+                            speakText = TextFieldValue(it)
                             speakStatus = "اتقرأ النص من الصورة ✔"
                         }
                     }
@@ -1004,6 +1045,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (e: Exception) {
             null
+        }
+    }
+
+    // ---------- فحص التحديث (Build 53) ----------
+    /** رسالة نتيجة فحص التحديث اللي بتظهر في الإعدادات. */
+    var updateCheckMessage by mutableStateOf("")
+        private set
+    /** true لو فحص التحديث شغال دلوقتي (عشان الزرار يتعطل). */
+    var isCheckingUpdate by mutableStateOf(false)
+        private set
+    /** رابط تحميل أحدث نسخة (بيظهر بس لو فيه تحديث جديد). */
+    var updateDownloadUrl by mutableStateOf("")
+        private set
+
+    /** يفحص من GitHub لو فيه نسخة جديدة من التطبيق (بمقارنة التواريخ). */
+    fun checkForUpdate() {
+        if (isCheckingUpdate) return
+        viewModelScope.launch {
+            isCheckingUpdate = true
+            updateDownloadUrl = ""
+            updateCheckMessage = "بنتأكد من التحديث…"
+            repo.checkForUpdate()
+                .onSuccess { info ->
+                    if (info.available) {
+                        updateDownloadUrl = info.downloadUrl
+                        updateCheckMessage = "في تحديث جديد: ${info.tag}"
+                    } else {
+                        updateCheckMessage = "إنت على أحدث نسخة"
+                    }
+                }
+                .onFailure {
+                    updateCheckMessage = "تعذّر التحقق — جرّب تاني"
+                }
+            isCheckingUpdate = false
         }
     }
 

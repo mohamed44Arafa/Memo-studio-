@@ -50,10 +50,17 @@ class CreditExhaustedException(message: String) : Exception(message)
 /** المزوّد رفض الطلب أو حصله خطأ داخلي (400 أو 500 مثلاً) — يستاهل التبديل للمزوّد البديل زي الضغط تمامًا. */
 class ProviderFailureException(message: String) : Exception(message)
 
+/** 429 من Gemini مع نوع الليمت معروف (من الـ quotaId في جسم الخطأ):
+ *  perDay = ليمت النهارده خلص (مفيش فايدة من الانتظار)،
+ *  perDay = false يعني ليمت الدقيقة (الانتظار 65 ثانية غالبًا بيكفي). (Build 53) */
+class GeminiQuotaException(val perDay: Boolean) : RateLimitException()
+
     /** يرمي الاستثناء المناسب لرد غير ناجح: رفض المزوّد للطلب (400) أو أخطاء السيرفر (5xx) تتبدّل للبديل، والباقي خطأ عادي بنفس رسالته. */
     private fun throwServiceError(prefix: String, code: Int, detail: String): Nothing {
         val msg = "$prefix ($code)$detail"
-        if (code == 400 || code in 500..599) throw ProviderFailureException(msg)
+        // (Build 53: 404 كمان فشل يستاهل التبديل — موديل Gemini اللي اتقفل
+        // (2.5 و3.1 بعد 18 ديسمبر 2026) بيرجع 404، والسلسلة لازم تتخطاه للموديل اللي بعده.)
+        if (code == 400 || code == 404 || code in 500..599) throw ProviderFailureException(msg)
         throw IllegalStateException(msg)
     }
 
@@ -98,6 +105,9 @@ class GeminiRepository(private val context: Context) {
         .build()
         .create(GeminiApi::class.java)
 
+    // (Build 53: Edge TTS — مزوّد صوت تجريبي من غير مفتاح.)
+    private val edgeTts = EdgeTts(http, context.cacheDir)
+
     /**
      * تنفيذ طلب OkHttp قابل للإلغاء فعلاً — لما المستخدم يدوس "إيقاف" أثناء
      * التفريغ أو توليد الصوت، الطلب الشغال يتقطع فورًا بدل ما يستنى لحد ما
@@ -122,6 +132,18 @@ class GeminiRepository(private val context: Context) {
     companion object {
         const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
         const val TTS_MODEL = "gemini-2.5-flash-preview-tts"
+        // (Build 53: موديلات Gemini للنطق — كل موديل ليه ليمت يومي مستقل
+        // (3 طلبات/دقيقة، 10 آلاف توكن/دقيقة، 10 طلبات/يوم)، فالـ 4 مع بعض
+        // بيدّوا 40 طلب في اليوم بدل 10. اتأكد من حساب ميمو نفسه إن التلاتة
+        // الجداد متاحين لمفتاحه وليمت كل واحد 10/يوم. ملحوظة: 2.5 و3.1
+        // بيتقفلوا 18 ديسمبر 2026 — بعدها بيرجعوا 404 والسلسلة بتتخطاهم.)
+        const val TTS_MODEL_38 = "gemini-3.8-flash-tts"
+        const val TTS_MODEL_38_LITE = "gemini-3.8-flash-lite-tts"
+        const val TTS_MODEL_31 = "gemini-3.1-flash-tts-preview"
+        val GEMINI_TTS_MODELS = listOf(TTS_MODEL, TTS_MODEL_38, TTS_MODEL_38_LITE, TTS_MODEL_31)
+        /** تاريخ البناء الحالي (YYYY-MM-DD) — يتحدّث مع كل نسخة جديدة، لأن رقم
+         *  النسخة ثابت (versionCode 1) ومينفعش نعتمد عليه في كشف التحديثات. */
+        const val BUILD_DATE = "2026-12-01"
         const val VISION_MODEL = "gemini-3.8-flash"
         const val TEXT_MODEL = "gemini-3.8-flash"
         const val PODCAST_HOST_VOICE = "Zephyr"
@@ -168,6 +190,7 @@ class GeminiRepository(private val context: Context) {
             "azure" -> "Azure"
             "elevenlabs" -> "ElevenLabs"
             "cartesia" -> "Cartesia"
+            "edge" -> "Edge TTS"
             "system" -> "صوت النظام"
             else -> provider
         }
@@ -753,19 +776,24 @@ class GeminiRepository(private val context: Context) {
         // والمقطع الحالي من إجمالي المقاطع — للسيرفس والإشعار.
         onProgress: ((phase: String, current: Int, total: Int) -> Unit)? = null,
         // (Build 52: الاستكمال — حالة توليد سابق وقف في النص؛ لو موجودة، نكمّل من مكان ما وقفنا.)
-        resumeState: SpeechPartial? = null
+        resumeState: SpeechPartial? = null,
+        // (Build 53: حجم مقطع الصوت — من الإعدادات، الافتراضي 2500 حرف.)
+        ttsChunkChars: Int = MAX_TTS_CHARS
     ): Result<File> {
         // في الوضع التلقائي: المزوّد اللي نجح آخر مرة يتجرّب الأول،
         // وبعده باقي المزوّدين بالترتيب الافتراضي. الاختيار اليدوي يفضل له الأولوية.
         val effectiveVoiceProvider = if (voiceProvider != "auto") voiceProvider
-            else if (lastWorkingVoiceProvider in listOf("gemini", "azure", "elevenlabs", "cartesia")) lastWorkingVoiceProvider
+            else if (lastWorkingVoiceProvider in listOf("gemini", "edge", "azure", "elevenlabs", "cartesia")) lastWorkingVoiceProvider
             else "auto"
         val voiceOrder = orderedProviders(
             effectiveVoiceProvider,
-            listOf("gemini", "azure", "elevenlabs", "cartesia", "system")
+            // (Build 53: ترتيب الصوت — Gemini (4 موديلات) وبعدين Edge، وبعدين Azure
+            // (لو متظبط — مش متظبط عند ميمو) وبعدين ElevenLabs وCartesia، وآخر بديل صوت النظام.)
+            listOf("gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
         ) { provider ->
             when (provider) {
                 "gemini" -> apiKey.isNotBlank()
+                "edge" -> true
                 "azure" -> azureApiKey.isNotBlank()
                 "elevenlabs" -> elevenLabsApiKey.isNotBlank()
                 "cartesia" -> cartesiaApiKey.isNotBlank()
@@ -793,7 +821,8 @@ class GeminiRepository(private val context: Context) {
                 effectiveText, languageCode, apiKey, onStatus,
                 azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
                 voiceOrder, onProvider, onProgress,
-                voiceName = voiceName, gender = gender, resumeState = resumeState
+                voiceName = voiceName, gender = gender, resumeState = resumeState,
+                ttsChunkChars = ttsChunkChars
             )
         }
         return try {
@@ -805,7 +834,7 @@ class GeminiRepository(private val context: Context) {
                 if (cur.isNotEmpty() && cur[0] != p) liveOrder.set(listOf(p) + cur.filter { it != p })
                 onProviderSuccess?.invoke(p)
             }
-            val chunks = splitTextForTts(effectiveText, style)
+            val chunks = splitTextForTts(effectiveText, style, ttsChunkChars)
             // (Build 52: الاستكمال — لو دي تكملة، نبدأ من المقطع اللي وقفنا عنده
             // مش من الأول؛ ولو الحالة مش مطابقة للنص، نبدأ من الأول.)
             var startIndex = if (resumeState != null && resumeState.total == chunks.size &&
@@ -897,11 +926,15 @@ class GeminiRepository(private val context: Context) {
                 onProvider?.invoke(provider)
                 val bytes = when (provider) {
                     "gemini" -> {
-                        // (Build 51: بنعيد المحاولة مرة بعد 65 ثانية حتى لو فيه بدلاء — لما Gemini يرد 429
-                        // (ليمت الدقيقة) الاستنى 65 ثانية غالبًا بيكفي والطلب التاني بينجح، بدل ما نقع فورًا
-                        // على بدلاء رصيدهم خلص. قبل كده إعادة المحاولة كانت بس لما Gemini هو المزود الوحيد.)
-                        speakChunkWithRetry(chunk, voiceName, languageCode, style, apiKey)
+                        // (Build 53: 4 موديلات Gemini ورا بعض — كل واحد ليه ليمت يومي مستقل.
+                        // 429 من موديل بيروح للي بعده فورًا من غير انتظار؛ لو كلهم ردّوا 429
+                        // وكان الليمت ليمت دقيقة، بنستنى 65 ثانية ونجرّب أول موديل مرة واحدة.)
+                        tryGeminiModels(onStatus) { model ->
+                            speakChunk(chunk, voiceName, languageCode, style, apiKey, model)
+                        }
                     }
+                    // (Build 53: Edge TTS — صوت سلمى/شاكر من غير مفتاح، بعد موديلات Gemini.)
+                    "edge" -> edgeTts.speakChunk(chunk, gender)
                     "azure" -> {
                         val azureVoice = if (gender == "male") AZURE_EG_MALE_VOICE else AZURE_EG_FEMALE_VOICE
                         speakChunkWithAzure(chunk, azureVoice, azureApiKey, azureRegion, style)
@@ -942,7 +975,9 @@ class GeminiRepository(private val context: Context) {
         // (Build 52: الاستكمال — اسم الصوت والجنس للحالة المحفوظة، وحالة تكملة سابقة.)
         voiceName: String = "",
         gender: String = "female",
-        resumeState: SpeechPartial? = null
+        resumeState: SpeechPartial? = null,
+        // (Build 53: حجم مقطع الصوت — من الإعدادات.)
+        ttsChunkChars: Int = MAX_TTS_CHARS
     ): Result<File> {
         return try {
             onStatus("بنحوّل النص لحوار بودكاست…")
@@ -963,7 +998,7 @@ class GeminiRepository(private val context: Context) {
                 delay(65_000)
                 generatePodcastScript(text, languageCode, apiKey)
             }
-            val chunks = splitPodcastScript(script)
+            val chunks = splitPodcastScript(script, ttsChunkChars)
             if (chunks.isEmpty()) {
                 throw IllegalStateException("مقدرناش نحوّل النص لحوار — جرّب نص أقصر أو أوضح.")
             }
@@ -1050,9 +1085,14 @@ class GeminiRepository(private val context: Context) {
                 onProvider?.invoke(provider)
                 return when (provider) {
                     "gemini" -> {
-                        // (Build 51: نفس إعادة المحاولة بعد 65 ثانية زي الصوت العادي — شوف التعليق هناك.)
-                        speakPodcastChunkWithRetry(chunk, languageCode, apiKey)
+                        // (Build 53: نفس الـ 4 موديلات زي الصوت العادي — شوف التعليق هناك.)
+                        tryGeminiModels(onStatus) { model ->
+                            speakPodcastChunk(chunk, languageCode, apiKey, model)
+                        }
                     }
+                    // (Build 53: Edge TTS للبودكاست — كل سطر بصوت Edge المناسب لدوره
+                    // (المقدّم سلمى، الضيف شاكر)، زي Azure بالظبط.)
+                    "edge" -> speakPodcastChunkWithEdge(chunk)
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey)
                     "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey)
@@ -1093,14 +1133,14 @@ class GeminiRepository(private val context: Context) {
             ?.joinToString("") ?: ""
     }
 
-    private fun splitPodcastScript(script: String): List<String> {
+    private fun splitPodcastScript(script: String, maxChars: Int = MAX_TTS_CHARS): List<String> {
         val lines = script.lines()
             .map { it.trim() }
             .filter { it.startsWith("Speaker1:") || it.startsWith("Speaker2:") }
         val chunks = mutableListOf<String>()
         val cur = StringBuilder()
         for (line in lines) {
-            if (cur.length + line.length + 1 > MAX_TTS_CHARS && cur.isNotEmpty()) {
+            if (cur.length + line.length + 1 > maxChars && cur.isNotEmpty()) {
                 chunks.add(cur.toString().trim())
                 cur.clear()
             }
@@ -1111,27 +1151,53 @@ class GeminiRepository(private val context: Context) {
         return chunks
     }
 
-    private suspend fun speakPodcastChunkWithRetry(
-        chunk: String,
-        languageCode: String,
-        apiKey: String
-    ): ByteArray {
-        var attempt = 0
-        while (true) {
-            attempt++
-            try {
-                return speakPodcastChunk(chunk, languageCode, apiKey)
-            } catch (e: RateLimitException) {
-                if (attempt >= 2) throw e
-                delay(65_000)
-            } catch (e: ProviderFailureException) {
-                if (attempt >= 2) throw e
-                delay(65_000)
-            }
-        }
+    /** يقرأ جسم خطأ 429 من Gemini ويحدد نوع الليمت من الـ quotaId:
+     *  "GenerateRequestsPerDayPerProject" يعني ليمت النهارده (مفيش فايدة من الانتظار)،
+     *  و"GenerateRequestsPerMinutePerProject" يعني ليمت الدقيقة (الانتظار 65 ثانية غالبًا بيكفي).
+     *  لو الجسم مش مقروء، بنعتبره ليمت دقيقة (سلوك Build 51 القديم). */
+    private fun geminiQuotaException(errorBody: String): RateLimitException {
+        return if (errorBody.contains("PerDay")) GeminiQuotaException(perDay = true)
+        else if (errorBody.contains("PerMinute")) GeminiQuotaException(perDay = false)
+        else RateLimitException()
     }
 
-    private suspend fun speakPodcastChunk(chunk: String, languageCode: String, apiKey: String): ByteArray {
+    /** يجرّب موديلات Gemini للنطق واحد ورا التاني (كل موديل ليه ليمت يومي مستقل):
+     *  429 من موديل → الموديل اللي بعده فورًا من غير انتظار. لو كل الموديلات ردّت 429
+     *  وكان الليمت ليمت دقيقة (مش ليمت يوم)، نستنى 65 ثانية ونجرّب أول موديل مرة واحدة.
+     *  404 من موديل (اتقفل — زي 2.5 و3.1 بعد 18 ديسمبر 2026) بيتخطّى للموديل اللي بعده. */
+    private suspend fun tryGeminiModels(
+        onStatus: (String) -> Unit,
+        generate: suspend (String) -> ByteArray
+    ): ByteArray {
+        var lastFailure: Exception? = null
+        var sawPerMinute429 = false
+        for (model in GEMINI_TTS_MODELS) {
+            try {
+                return generate(model)
+            } catch (e: GeminiQuotaException) {
+                if (!e.perDay) sawPerMinute429 = true
+                lastFailure = e
+            } catch (e: RateLimitException) {
+                sawPerMinute429 = true
+                lastFailure = e
+            } catch (e: ProviderFailureException) {
+                lastFailure = e
+            }
+        }
+        if (sawPerMinute429) {
+            onStatus("الليمت في الدقيقة خلص — بنستنى شوية…")
+            delay(65_000)
+            return generate(TTS_MODEL)
+        }
+        throw lastFailure ?: ProviderFailureException("Gemini مش شغال")
+    }
+
+    private suspend fun speakPodcastChunk(
+        chunk: String,
+        languageCode: String,
+        apiKey: String,
+        model: String = TTS_MODEL
+    ): ByteArray {
         val fullText = "اقرأ الحوار التالي بصوتين: Speaker1 مقدّم بودكاست متحمس، وSpeaker2 ضيف خبير هادئ:\n" + chunk
         val body = GenerateRequest(
             contents = listOf(Content(parts = listOf(Part(text = fullText)))),
@@ -1149,9 +1215,12 @@ class GeminiRepository(private val context: Context) {
             )
         )
         val resp = withContext(Dispatchers.IO) {
-            api.generateContent(TTS_MODEL, apiKey, body)
+            api.generateContent(model, apiKey, body)
         }
-        if (resp.code() == 429) throw RateLimitException()
+        if (resp.code() == 429) {
+            val body = try { resp.errorBody()?.string().orEmpty() } catch (e: Exception) { "" }
+            throw geminiQuotaException(body)
+        }
         if (resp.code() == 503) throw ServiceOverloadedException()
         if (!resp.isSuccessful) {
             throwServiceError("خطأ من خدمة الصوت", resp.code(), serviceErrorDetail(resp))
@@ -1232,9 +1301,12 @@ class GeminiRepository(private val context: Context) {
         }
     }
 
-    /** فشل يستاهل التبديل للمزوّد اللي بعده: تجاوز حد أو ضغط أو انتهاء رصيد أو رفض المزوّد للطلب (400) أو خطأ داخلي من السيرفر (500). */
+    /** فشل يستاهل التبديل للمزوّد اللي بعده: تجاوز حد أو ضغط أو انتهاء رصيد أو رفض المزوّد للطلب (400) أو خطأ داخلي من السيرفر (500).
+     *  (Build 53: خطأ الشبكة (IOException) كمان — لما النت يفصل، السلسلة تكمّل مع البديل (صوت النظام بيشتغل من غير نت)
+     *  بدل ما التوليد يموت على أول مزوّد. الإلغاء من المستخدم (CancellationException) مش IOException، فبيعدّي زي ما هو.) */
     private fun isFallbackFailure(e: Exception): Boolean =
-        e is RateLimitException || e is CreditExhaustedException || e is ProviderFailureException
+        e is RateLimitException || e is CreditExhaustedException || e is ProviderFailureException ||
+            e is IOException
 
     /** ترتيب المزودين: المختار يدويًا أولاً، وبعده باقي المزودين المتاحين بالترتيب الافتراضي. */
     private fun orderedProviders(
@@ -1256,7 +1328,13 @@ class GeminiRepository(private val context: Context) {
     private fun fallbackStatus(cause: Exception, fromName: String, toName: String): String =
         when (cause) {
             is ServiceOverloadedException -> "$fromName مشغول دلوقتي — بنكمّل مع $toName…"
+            is GeminiQuotaException -> if (cause.perDay) {
+                "ليمت $fromName لليوم خلص — بنكمّل مع $toName…"
+            } else {
+                "الليمت في الدقيقة خلص — بنكمّل مع $toName…"
+            }
             is CreditExhaustedException -> "رصيد $fromName خلص — بنكمّل مع $toName…"
+            is IOException -> "مفيش اتصال بالإنترنت — بنكمّل مع $toName…"
             is ProviderFailureException -> when {
                 cause.message?.contains("25 ميجا") == true -> "الجزء أكبر من 25 ميجا — بنكمّل مع $toName…"
                 else -> "$fromName حصله خطأ — بنكمّل مع $toName…"
@@ -1321,6 +1399,23 @@ class GeminiRepository(private val context: Context) {
             }
             if (spoken.isBlank()) continue
             out.write(speakChunkWithAzure(spoken, voice, azureKey, azureRegion))
+        }
+        return out.toByteArray()
+    }
+
+    /** بودكاست مع Edge TTS — كل سطر بصوت Edge المناسب لدوره (المقدّم سلمى، الضيف شاكر). */
+    private suspend fun speakPodcastChunkWithEdge(chunk: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        for (line in chunk.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isBlank()) continue
+            val (gender, spoken) = when {
+                trimmed.startsWith("Speaker1:") -> "female" to trimmed.removePrefix("Speaker1:").trim()
+                trimmed.startsWith("Speaker2:") -> "male" to trimmed.removePrefix("Speaker2:").trim()
+                else -> continue
+            }
+            if (spoken.isBlank()) continue
+            out.write(edgeTts.speakChunk(spoken, gender))
         }
         return out.toByteArray()
     }
@@ -1470,29 +1565,8 @@ class GeminiRepository(private val context: Context) {
                 }
                 mono[i] = (sum / channels).toShort()
             }
-            // إعادة عيّنة لـ 24kHz باستيفاء خطي (لو التردد أصلاً 24kHz، نرجّع زي ما هو).
-            if (sampleRate == 24000) {
-                val out = ByteArray(frames * 2)
-                for (i in mono.indices) {
-                    out[i * 2] = (mono[i].toInt() and 0xFF).toByte()
-                    out[i * 2 + 1] = (mono[i].toInt() shr 8).toByte()
-                }
-                return out
-            }
-            val ratio = sampleRate.toDouble() / 24000.0
-            val outFrames = (frames / ratio).toInt().coerceAtLeast(1)
-            val out = ByteArray(outFrames * 2)
-            for (i in 0 until outFrames) {
-                val srcPos = i * ratio
-                val idx = srcPos.toInt().coerceAtMost(frames - 1)
-                val frac = srcPos - idx
-                val s0 = mono[idx].toInt()
-                val s1 = mono[(idx + 1).coerceAtMost(frames - 1)].toInt()
-                val v = (s0 + ((s1 - s0) * frac)).toInt().coerceIn(-32768, 32767)
-                out[i * 2] = (v and 0xFF).toByte()
-                out[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
-            }
-            return out
+            // إعادة عيّنة لـ 24kHz (نفس المنطق متشارك مع Edge TTS في AudioUtils).
+            return AudioUtils.resamplePcm16MonoTo24k(mono, sampleRate)
         } catch (e: ProviderFailureException) {
             throw e
         } catch (e: Exception) {
@@ -1646,34 +1720,13 @@ class GeminiRepository(private val context: Context) {
     private fun escapeXml(text: String): String =
         text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-    private suspend fun speakChunkWithRetry(
-        chunk: String,
-        voiceName: String,
-        languageCode: String,
-        style: String,
-        apiKey: String
-    ): ByteArray {
-        var attempt = 0
-        while (true) {
-            attempt++
-            try {
-                return speakChunk(chunk, voiceName, languageCode, style, apiKey)
-            } catch (e: RateLimitException) {
-                if (attempt >= 2) throw e
-                delay(65_000)
-            } catch (e: ProviderFailureException) {
-                if (attempt >= 2) throw e
-                delay(65_000)
-            }
-        }
-    }
-
     private suspend fun speakChunk(
         chunk: String,
         voiceName: String,
         languageCode: String,
         style: String,
-        apiKey: String
+        apiKey: String,
+        model: String = TTS_MODEL
     ): ByteArray {
         val fullText = stylePrefix(style, languageCode) + chunk
         val json = gson.toJson(
@@ -1689,7 +1742,7 @@ class GeminiRepository(private val context: Context) {
             )
         )
         val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/$TTS_MODEL:generateContent?key=$apiKey")
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
             .post(json.toRequestBody("application/json".toMediaType()))
             .build()
         // توليد الصوت العادي من Gemini كان بيروح من طريق Retrofit، والطلب المعلق فيه
@@ -1704,7 +1757,10 @@ class GeminiRepository(private val context: Context) {
             return withTimeout(90_000) {
                 withContext(Dispatchers.IO) {
                     http.newCall(request).executeCancellable().use { resp ->
-                        if (resp.code == 429) throw RateLimitException()
+                        if (resp.code == 429) {
+                            val body = try { resp.body?.string().orEmpty() } catch (e: Exception) { "" }
+                            throw geminiQuotaException(body)
+                        }
                         if (resp.code == 503) throw ServiceOverloadedException()
                         if (!resp.isSuccessful) {
                             throwServiceError("خطأ من خدمة الصوت", resp.code, okHttpErrorDetail(resp))
@@ -1747,7 +1803,7 @@ class GeminiRepository(private val context: Context) {
         }
     }
 
-    fun splitTextForTts(text: String, style: String): List<String> {
+    fun splitTextForTts(text: String, style: String, maxChars: Int = MAX_TTS_CHARS): List<String> {
         val normalized = text.replace("\r\n", "\n")
         val pieces = if (style == "poetry") {
             normalized.split("\n").filter { it.isNotBlank() }
@@ -1757,7 +1813,7 @@ class GeminiRepository(private val context: Context) {
         val chunks = mutableListOf<String>()
         val cur = StringBuilder()
         for (piece in pieces) {
-            if (cur.length + piece.length + 1 > MAX_TTS_CHARS && cur.isNotEmpty()) {
+            if (cur.length + piece.length + 1 > maxChars && cur.isNotEmpty()) {
                 chunks.add(cur.toString().trim())
                 cur.clear()
             }
@@ -1904,5 +1960,54 @@ class GeminiRepository(private val context: Context) {
         return resp.body()?.candidates?.firstOrNull()?.content?.parts
             ?.mapNotNull { it.text }
             ?.joinToString("") ?: ""
+    }
+
+    // ---------------- فحص التحديث (Build 53) ----------------
+    /** نتيجة فحص التحديث من GitHub. */
+    data class UpdateInfo(val available: Boolean, val tag: String, val downloadUrl: String)
+
+    /** يفحص لو فيه نسخة جديدة على GitHub — بمقارنة تاريخ أحدث إصدار مع تاريخ
+     *  البناء الحالي (BUILD_DATE)، لأن رقم النسخة ثابت (versionCode 1) ومينفعش
+     *  نعتمد عليه. فشل الشبكة أو الـ API بيرجع Result.failure — مش بيقتل التطبيق. */
+    suspend fun checkForUpdate(): Result<UpdateInfo> {
+        return try {
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/mohamed44Arafa/Memo-studio-/releases/latest")
+                // هيدر متصفح عادي — من غير Accept بتاع الـ API (الـ API بيرجع 406/403
+                // متقطع مع الهيدر ده، وصفحة الإصدارات نفسها بتتقرأ كويس من غيره).
+                .addHeader(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                )
+                .get()
+                .build()
+            val pair = withTimeoutOrNull(30_000) {
+                withContext(Dispatchers.IO) {
+                    http.newCall(request).executeCancellable().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        val tag = json.optString("tag_name", "")
+                        val publishedAt = json.optString("published_at", "")
+                        if (tag.isBlank() || publishedAt.isBlank()) null else tag to publishedAt
+                    }
+                }
+            } ?: return Result.failure(IllegalStateException("تعذّر التحقق — جرّب تاني"))
+            val (tag, publishedAt) = pair
+            val latestDate = publishedAt.take(10) // "2026-12-01" من "2026-12-01T12:00:00Z"
+            if (latestDate > BUILD_DATE) {
+                Result.success(
+                    UpdateInfo(
+                        true, tag,
+                        "https://github.com/mohamed44Arafa/Memo-studio-/releases/download/$tag/app-debug.apk"
+                    )
+                )
+            } else {
+                Result.success(UpdateInfo(false, tag, ""))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("تعذّر التحقق — جرّب تاني"))
+        }
     }
 }

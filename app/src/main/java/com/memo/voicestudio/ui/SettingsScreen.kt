@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -426,6 +427,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     label = { Text("Cartesia", fontSize = 16.sp) }
                 )
             }
+            // (Build 53: Edge TTS — صوت سلمى/شاكر من غير مفتاح، تجريبي وبيشتغل
+            // من غير حساب. ممكن يفصل في أي وقت — لو حصل، السلسلة بتبدّل لوحدها.)
+            FilterChip(
+                selected = viewModel.effectiveVoiceProvider() == "edge",
+                onClick = { viewModel.saveVoiceProvider("edge") },
+                label = { Text("Edge TTS", fontSize = 16.sp) }
+            )
             // (Build 52: صوت النظام — بديل أخير مجاني وبلا حدود، من غير مفتاح.)
             FilterChip(
                 selected = viewModel.effectiveVoiceProvider() == "system",
@@ -435,6 +443,21 @@ fun SettingsScreen(viewModel: MainViewModel) {
         }
         Spacer(Modifier.height(4.dp))
         Text("تلقائي = يجرب Gemini الأول ويبدل لوحده لو خلص أو وقع، وآخر بديل صوت النظام (مجاني وبلا حدود).", fontSize = 14.sp)
+        Spacer(Modifier.height(16.dp))
+        // (Build 53: حجم مقطع الصوت — مقطع أصغر بيقلل فرصة ما الليمت يخلص في النص.)
+        Text("حجم المقطع", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (size in listOf(1500, 2500, 3500, 5000)) {
+                FilterChip(
+                    selected = viewModel.ttsChunkChars == size,
+                    onClick = { viewModel.saveTtsChunkChars(size) },
+                    label = { Text("$size", fontSize = 16.sp) }
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("عدد الحروف في كل مقطع صوت — الافتراضي 2500.", fontSize = 14.sp)
         Spacer(Modifier.height(16.dp))
         Text("قارئ الصور", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -461,6 +484,32 @@ fun SettingsScreen(viewModel: MainViewModel) {
         }
         Spacer(Modifier.height(4.dp))
         Text("تلقائي = يجرب Gemini الأول، ولو فشل يجرب OCR.space. اختار OCR.space لو عايز تبدأ بيه على طول.", fontSize = 14.sp)
+
+        // (Build 53: فحص التحديث — بيقارن تاريخ أحدث إصدار على GitHub مع تاريخ النسخة دي.)
+        Spacer(Modifier.height(24.dp))
+        Text("التحديثات", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        val uriHandler = LocalUriHandler.current
+        OutlinedButton(
+            onClick = { viewModel.checkForUpdate() },
+            enabled = !viewModel.isCheckingUpdate,
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) { Text("ابحث عن تحديث", fontSize = 16.sp) }
+        if (viewModel.isCheckingUpdate) {
+            Spacer(Modifier.height(12.dp))
+            CircularProgressIndicator()
+        }
+        if (viewModel.updateCheckMessage.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(viewModel.updateCheckMessage, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        if (viewModel.updateDownloadUrl.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { uriHandler.openUri(viewModel.updateDownloadUrl) },
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) { Text("نزّل التحديث", fontSize = 16.sp) }
+        }
 
         Spacer(Modifier.height(24.dp))
         Text("الخصوصية", fontSize = 18.sp, fontWeight = FontWeight.Bold)
