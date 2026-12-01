@@ -22,6 +22,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -169,11 +170,11 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             label = { Text("اكتب أو الصق النص هنا") },
             modifier = Modifier.fillMaxWidth().height(180.dp)
         )
-        // (Build 53: "اقرأ من أي حتة" — لو محدد جزء بإصبعه أو حاطط المؤشر في نص النص،
-        // زرار التوليد هيقرأ من المكان اللي حدده مش النص كله.)
+        // (Build 54: "اقرأ من أي حتة" — التلميح بيوري النص اللي هيتقرأ فعلًا،
+        // عشان يبان على الشاشة المؤشر اتلقط ولا لأ.)
         if (viewModel.hasSpeakSelection()) {
             Text(
-                "هقرأ من المكان اللي حددته ↖",
+                "هقرأ من هنا: \"${viewModel.speakPreview()}",
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
@@ -340,6 +341,12 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("↻  كمّل من المقطع ${viewModel.speechPartialCompleted + 1} من ${viewModel.speechPartialTotal}", fontSize = 18.sp) }
             Spacer(Modifier.height(4.dp))
             Text("اتولد ${viewModel.speechPartialCompleted} من ${viewModel.speechPartialTotal} قبل ما يقف — الاستكمال بيكمّل من نفس المكان.", fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            // (Build 54: تشغيل الجزء اللي اتعمل من غير ما تستنى باقي التوليد.)
+            OutlinedButton(
+                onClick = { viewModel.playPartialAudio() },
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) { Text("▶ شغّل الجزء اللي اتعمل (${viewModel.speechPartialCompleted} من ${viewModel.speechPartialTotal})", fontSize = 16.sp) }
         }
 
         if (viewModel.isSpeaking || viewModel.isExtracting) {
@@ -387,7 +394,9 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             Text(viewModel.speakStatus, fontSize = 16.sp)
         }
 
-        if (viewModel.audioFile != null) {
+        // (Build 54: البلوك ده بيظهر كمان لو فيه جزء مولّد بس من غير صوت كامل،
+        // عشان زرار التشغيل والشريط يشتغلوا على الجزء المحفوظ.)
+        if (viewModel.audioFile != null || viewModel.hasSpeechPartial) {
             Spacer(Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -395,25 +404,62 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) {
                 Button(
                     onClick = {
-                        if (viewModel.isPlaying) viewModel.stopAudio()
+                        if (viewModel.isPlaying) viewModel.pauseAudio()
                         else viewModel.playAudio()
                     },
                     modifier = Modifier.weight(1f).height(56.dp)
                 ) {
-                    Text(if (viewModel.isPlaying) "إيقاف ⏹" else "تشغيل ▶", fontSize = 18.sp)
+                    Text(if (viewModel.isPlaying) "إيقاف مؤقت ⏸" else "تشغيل ▶", fontSize = 18.sp)
                 }
-                OutlinedButton(
-                    onClick = {
-                        viewModel.setSpeakStatusMessage(viewModel.downloadAudio(context))
-                    },
-                    modifier = Modifier.weight(1f).height(56.dp)
-                ) { Text("حمّل الصوت ⬇", fontSize = 16.sp) }
+                if (viewModel.audioFile != null) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.setSpeakStatusMessage(viewModel.downloadAudio(context))
+                        },
+                        modifier = Modifier.weight(1f).height(56.dp)
+                    ) { Text("حمّل الصوت ⬇", fontSize = 16.sp) }
+                }
             }
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = { viewModel.toggleSaveAudio() },
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) { Text(if (viewModel.isAudioSaved) "✔ محفوظ في التطبيق" else "💾 حفظ في التطبيق", fontSize = 16.sp) }
+            // (Build 54: شريط التقديم + تقديم/تأخير 10 ثواني — يظهر طول ما فيه صوت شغال أو متوقف مؤقتًا.)
+            if (viewModel.isPlaying || viewModel.isPaused) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(formatPlayTime(viewModel.playPositionMs), fontSize = 14.sp)
+                    Slider(
+                        value = viewModel.playPositionMs.toFloat(),
+                        onValueChange = { viewModel.onSeekDrag(it.toInt()) },
+                        onValueChangeFinished = { viewModel.seekAudioTo(viewModel.playPositionMs) },
+                        valueRange = 0f..maxOf(1f, viewModel.playDurationMs.toFloat()),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(formatPlayTime(viewModel.playDurationMs), fontSize = 14.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.seekAudioTo(viewModel.playPositionMs - 10000) },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) { Text("⏪ 10 ث", fontSize = 16.sp) }
+                    OutlinedButton(
+                        onClick = { viewModel.seekAudioTo(viewModel.playPositionMs + 10000) },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) { Text("10 ث ⏩", fontSize = 16.sp) }
+                }
+            }
+            if (viewModel.audioFile != null) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { viewModel.toggleSaveAudio() },
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) { Text(if (viewModel.isAudioSaved) "✔ محفوظ في التطبيق" else "💾 حفظ في التطبيق", fontSize = 16.sp) }
+            }
         }
 
         if (viewModel.apiKey.isBlank()) {
@@ -431,4 +477,10 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** دقائق:ثواني لعرض موضع التشغيل في شريط الصوت. (Build 54) */
+private fun formatPlayTime(ms: Int): String {
+    val totalSeconds = maxOf(0, ms) / 1000
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }

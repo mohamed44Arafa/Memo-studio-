@@ -108,6 +108,9 @@ class GeminiRepository(private val context: Context) {
     // (Build 53: Edge TTS — مزوّد صوت تجريبي من غير مفتاح.)
     private val edgeTts = EdgeTts(http, context.cacheDir)
 
+    // (Build 54: عدّادات استهلاك المزودين — بتتعدّ بس لما الطلب ينجح فعلاً.)
+    val usage = UsageStore(context)
+
     /**
      * تنفيذ طلب OkHttp قابل للإلغاء فعلاً — لما المستخدم يدوس "إيقاف" أثناء
      * التفريغ أو توليد الصوت، الطلب الشغال يتقطع فورًا بدل ما يستنى لحد ما
@@ -269,6 +272,43 @@ class GeminiRepository(private val context: Context) {
     suspend fun testElevenLabsKey(key: String): Result<Unit> {
         if (key.isBlank()) return Result.failure(IllegalStateException("حط مفتاح ElevenLabs الأول."))
         return testKeyEndpoint(ELEVENLABS_USER_URL, mapOf("xi-api-key" to key))
+    }
+
+    /** رصيد ElevenLabs الحقيقي من السيرفر (Build 54) — GET /v1/user بيرجع
+     *  subscription.character_count (المستهلك) و character_limit (الليمت الشهري).
+     *  ده الرصيد الحقيقي مش عدّاد محلي: لو المفتاح اتستخدم برّه البرنامج، الرقم هنا
+     *  هيوريه. أي فشل (مفتاح غلط / مفيش نت) بيرجع Result.failure من غير ما يقتل الشاشة. */
+    data class ElevenLabsBalance(val used: Int, val limit: Int) {
+        val remaining: Int get() = UsageStore.remaining(limit, used)
+    }
+
+    suspend fun fetchElevenLabsBalance(key: String): Result<ElevenLabsBalance> {
+        if (key.isBlank()) return Result.failure(IllegalStateException("حط مفتاح ElevenLabs الأول."))
+        return try {
+            val request = Request.Builder()
+                .url(ELEVENLABS_USER_URL)
+                .addHeader("xi-api-key", key.trim())
+                .get()
+                .build()
+            val pair = withTimeoutOrNull(30_000) {
+                withContext(Dispatchers.IO) {
+                    http.newCall(request).executeCancellable().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        val sub = json.optJSONObject("subscription") ?: return@use null
+                        UsageStore.parseBalancePair(
+                            sub.optInt("character_count", -1),
+                            sub.optInt("character_limit", -1)
+                        )
+                    }
+                }
+            } ?: return Result.failure(IllegalStateException("تعذّر جلب الرصيد"))
+            Result.success(ElevenLabsBalance(pair.first, pair.second))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("تعذّر جلب الرصيد"))
+        }
     }
 
     suspend fun testCartesiaKey(key: String): Result<Unit> {
@@ -531,6 +571,9 @@ class GeminiRepository(private val context: Context) {
         if (text.isBlank()) {
             throw IllegalStateException("الخدمة رجّعت نص فاضي — جرّب تاني أو قسّم الملف.")
         }
+        // (Build 54: الاستهلاك — طلب تفريغ ناجح واحد (حتى إعادة المحاولة بتتعدّ،
+        // دي طلبات حقيقية على الليمت اليومي).)
+        usage.recordGeminiTranscription()
         return text
     }
 
@@ -579,6 +622,8 @@ class GeminiRepository(private val context: Context) {
                         if (text.isBlank()) {
                             throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — ممكن يكون محمي أو من غير صوت. جرّب فيديو تاني.")
                         }
+                        // (Build 54: الاستهلاك — استماع ناجح لفيديو يوتيوب = طلب تفريغ واحد.)
+                        usage.recordGeminiTranscription()
                         text
                     }
                 }
@@ -1173,7 +1218,10 @@ class GeminiRepository(private val context: Context) {
         var sawPerMinute429 = false
         for (model in GEMINI_TTS_MODELS) {
             try {
-                return generate(model)
+                // (Build 54: الاستهلاك — عدّ الموديل اللي نجح فعلاً، مش اللي جرّبناه وفشل.)
+                val bytes = generate(model)
+                usage.recordGeminiTts(model)
+                return bytes
             } catch (e: GeminiQuotaException) {
                 if (!e.perDay) sawPerMinute429 = true
                 lastFailure = e
@@ -1187,7 +1235,10 @@ class GeminiRepository(private val context: Context) {
         if (sawPerMinute429) {
             onStatus("الليمت في الدقيقة خلص — بنستنى شوية…")
             delay(65_000)
-            return generate(TTS_MODEL)
+            // (Build 54: الاستهلاك — إعادة المحاولة دي طلب حقيقي تاني على نفس الموديل.)
+            val bytes = generate(TTS_MODEL)
+            usage.recordGeminiTts(TTS_MODEL)
+            return bytes
         }
         throw lastFailure ?: ProviderFailureException("Gemini مش شغال")
     }
@@ -1268,8 +1319,12 @@ class GeminiRepository(private val context: Context) {
                     throwServiceError("خطأ من Groq", resp.code, okHttpErrorDetail(resp))
                 }
                 val parsed = gson.fromJson(resp.body?.string(), GroqTranscriptionResponse::class.java)
-                parsed.text?.trim()?.takeIf { it.isNotEmpty() }
+                val text = parsed.text?.trim()?.takeIf { it.isNotEmpty() }
                     ?: throw IllegalStateException("Groq رجّع نص فاضي")
+                // (Build 54: الاستهلاك — ثواني الصوت اللي اتبعتت فعلاً لـ Groq
+                // (الليمت 8 ساعات/يوم). لو مدة الملف مش معروفة بترجع 0 ومبتتعدّش.)
+                usage.recordGroqSeconds(AudioUtils.getDurationMs(file) / 1000)
+                text
             }
         }
     }
@@ -1294,9 +1349,12 @@ class GeminiRepository(private val context: Context) {
                     throwServiceError("خطأ من Deepgram", resp.code, okHttpErrorDetail(resp))
                 }
                 val parsed = gson.fromJson(resp.body?.string(), DeepgramTranscriptionResponse::class.java)
-                parsed.results?.channels?.firstOrNull()?.alternatives?.firstOrNull()?.transcript?.trim()
+                val text = parsed.results?.channels?.firstOrNull()?.alternatives?.firstOrNull()?.transcript?.trim()
                     ?.takeIf { it.isNotEmpty() }
                     ?: throw IllegalStateException("Deepgram رجّع نص فاضي")
+                // (Build 54: الاستهلاك — طلب تفريغ ناجح واحد (الرصيد 200 دولار مرة واحدة).)
+                usage.recordDeepgramRequest()
+                text
             }
         }
     }
@@ -1687,6 +1745,10 @@ class GeminiRepository(private val context: Context) {
                         }
                         val bytes = resp.body?.bytes() ?: throw IllegalStateException("Cartesia رجّع صوت فاضي")
                         if (bytes.isEmpty()) throw IllegalStateException("Cartesia رجّع صوت فاضي")
+                        // (Build 54: الاستهلاك — الحروف اللي اتبعتت فعلاً لـ Cartesia
+                        // (الليمت 20 ألف حرف/شهر). البودكاست بينده الدالة دي لكل سطر لوحده،
+                        // فكل سطر بيتعدّ بحروفه بالظبط.)
+                        usage.recordCartesiaChars(chunk.length)
                         bytes
                     }
                 }

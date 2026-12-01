@@ -18,7 +18,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,6 +31,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.memo.voicestudio.data.GeminiRepository
+import com.memo.voicestudio.data.UsageStore
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
@@ -117,6 +121,65 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 "• لو الاستخدام زاد عن الحد المجاني، الخدمة بتوقف مؤقتًا ومش بتخصم فلوس من غير إذنك.",
             fontSize = 16.sp
         )
+
+        // (Build 54: الاستهلاك — عدّاد محلي لكل مزود جنب الليمت بتاعه،
+        // وElevenLabs رصيده الحقيقي من السيرفر. العداد بيحسب اللي بيعدّي
+        // من البرنامج بس — مش اللي بتستخدمه برّه البرنامج.)
+        Spacer(Modifier.height(24.dp))
+        Text("الاستهلاك", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "العداد بيحسب اللي بيعدّي من البرنامج بس — مش اللي بتستخدمه برّه البرنامج.",
+            fontSize = 16.sp
+        )
+        Spacer(Modifier.height(12.dp))
+        LaunchedEffect(Unit) { viewModel.refreshUsage() }
+        key(viewModel.usageVersion) {
+            val usage = viewModel.usageStore
+            Text("صوت Gemini — النهاردة:", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            for (model in GeminiRepository.GEMINI_TTS_MODELS) {
+                Text(
+                    "• ${UsageStore.ttsModelShortName(model)}: ${usage.geminiTtsCount(model)} / 10 طلبات",
+                    fontSize = 16.sp
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("• تفريغ Gemini: ${usage.geminiTranscriptionCount()} / 25 طلب النهاردة", fontSize = 16.sp)
+            Text("• تفريغ Groq: ${usage.groqMinutesToday()} دقيقة من 8 ساعات النهاردة", fontSize = 16.sp)
+            Text("• تفريغ Deepgram: ${usage.deepgramRequestsToday()} طلبات — الرصيد 200 دولار", fontSize = 16.sp)
+            Text("• صوت Cartesia: ${usage.cartesiaCharsThisMonth()} / 20,000 حرف الشهر ده", fontSize = 16.sp)
+            val elevenBalance = viewModel.elevenLabsBalance
+            Text(
+                "• صوت ElevenLabs: " + when {
+                    viewModel.isFetchingElevenLabsBalance -> "…"
+                    elevenBalance != null -> "متبقي ${elevenBalance.remaining} نقطة من ${elevenBalance.limit}"
+                    viewModel.elevenLabsBalanceError -> "تعذّر جلب الرصيد"
+                    else -> "—"
+                },
+                fontSize = 16.sp
+            )
+            Text("• صوت Edge TTS: من غير ليمت", fontSize = 16.sp)
+            Text("• صوت النظام: من غير ليمت", fontSize = 16.sp)
+            Text(
+                "• صوت Azure: " + if (viewModel.azureApiKey.isBlank()) "مش متظبط" else "—",
+                fontSize = 16.sp
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = { viewModel.refreshUsage() },
+            enabled = !viewModel.isFetchingElevenLabsBalance,
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) { Text("حدّث", fontSize = 16.sp) }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = { viewModel.resetUsageCounters() },
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) { Text("تصفير العدادات", fontSize = 16.sp) }
+        if (viewModel.usageResetMessage.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(viewModel.usageResetMessage, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
 
         Spacer(Modifier.height(24.dp))
         Text("مفاتيح احتياطية (للتبديل التلقائي)", fontSize = 18.sp, fontWeight = FontWeight.Bold)

@@ -18,6 +18,7 @@ import androidx.lifecycle.viewModelScope
 import com.memo.voicestudio.TranscriptionService
 import com.memo.voicestudio.TranscriptionStore
 import com.memo.voicestudio.SpeechStore
+import com.memo.voicestudio.data.AudioUtils
 import com.memo.voicestudio.data.GeminiRepository
 import com.memo.voicestudio.data.PdfText
 import com.memo.voicestudio.data.SettingsStore
@@ -734,6 +735,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val end = maxOf(sel.start, sel.end)
         return (start != end) || (start > 0 && start < full.length)
     }
+
+    /** أول 40 حرف من النص اللي هيتولد صوته فعلًا — للتلميح تحت الخانة،
+     *  عشان المستخدم يشوف بعينه المؤشر اتلقط ولا لأ. (Build 54) */
+    fun speakPreview(): String {
+        if (!hasSpeakSelection()) return ""
+        return effectiveSpeakText().trim().take(40) + "…"
+    }
     var speakStatus by mutableStateOf("")
         private set
     var isSpeaking by mutableStateOf(false)
@@ -757,8 +765,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var isPlaying by mutableStateOf(false)
         private set
+    /** التشغيل متوقف مؤقتًا — «تشغيل» بعدها يكمّل من نفس المكان مش من الأول. (Build 54) */
+    var isPaused by mutableStateOf(false)
+        private set
+    /** موضع التشغيل الحالي ومدة الصوت — لشريط التقديم. (Build 54) */
+    var playPositionMs by mutableStateOf(0)
+        private set
+    var playDurationMs by mutableStateOf(0)
+        private set
+    /** المستخدم بيجرّ شريط التقديم دلوقتي — المراقب ميكتبش فوق إصبعه. (Build 54) */
+    var isSeekingAudio by mutableStateOf(false)
+        private set
 
     private var player: MediaPlayer? = null
+    /** موضع الإيقاف المؤقت — «تشغيل» ترجع من هنا. (Build 54) */
+    private var pausedPositionMs = 0
+    /** الملف المحمّل في المشغّل حاليًا (الصوت الكامل أو الجزء المحفوظ). (Build 54) */
+    private var playingFile: File? = null
+    private var positionPollJob: Job? = null
 
     fun speak() = startSpeech(resume = false)
 
@@ -860,9 +884,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playAudio() {
-        val file = audioFile ?: return
+        // (Build 54: لو متوقف مؤقتًا، كمّل من نفس المكان مش من الأول.)
+        if (isPaused && player != null) {
+            try {
+                player?.seekTo(pausedPositionMs)
+                player?.start()
+                isPlaying = true
+                isPaused = false
+                startPositionPolling()
+            } catch (e: Exception) {
+                speakStatus = "مش قادر أشغّل الصوت: ${e.message ?: ""}"
+            }
+            return
+        }
+        if (isPlaying) return
+        // لو مفيش صوت كامل لسه بس فيه جزء مولّد، زرار التشغيل يشغّل الجزء.
+        if (audioFile == null && playingFile == null && hasSpeechPartial) {
+            playPartialAudio()
+            return
+        }
+        val file = audioFile ?: playingFile ?: return
+        playFileFresh(file)
+    }
+
+    /** يشغّل ملف صوت من الأول في مشغّل جديد — للصوت الكامل والجزء المحفوظ. (Build 54) */
+    private fun playFileFresh(file: File) {
         try {
-            stopAudio()
+            releasePlayer()
             player = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
@@ -871,17 +919,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prepare()
                 start()
             }
+            playingFile = file
             isPlaying = true
+            isPaused = false
+            pausedPositionMs = 0
+            playPositionMs = 0
+            playDurationMs = try { player?.duration ?: 0 } catch (e: Exception) { 0 }
+            startPositionPolling()
         } catch (e: Exception) {
             speakStatus = "مش قادر أشغّل الصوت: ${e.message ?: ""}"
         }
     }
 
-    private fun onPlaybackFinished() {
+    /** إيقاف مؤقت — بيحفظ المكان عشان «تشغيل» تكمّل منه. (Build 54) */
+    fun pauseAudio() {
+        val p = player ?: return
+        if (!isPlaying) return
+        try {
+            pausedPositionMs = p.currentPosition
+            p.pause()
+        } catch (e: Exception) {
+        }
+        stopPositionPolling()
+        playPositionMs = pausedPositionMs
         isPlaying = false
+        isPaused = true
     }
 
-    fun stopAudio() {
+    /** يقدّم/يأخّر التشغيل — شغال أثناء التشغيل وأثناء الإيقاف المؤقت. (Build 54) */
+    fun seekAudioTo(ms: Int) {
+        val p = player ?: return
+        val target = clampSeekMs(ms, try { p.duration } catch (e: Exception) { 0 })
+        isSeekingAudio = false
+        try {
+            p.seekTo(target)
+            playPositionMs = target
+            if (isPaused) pausedPositionMs = target
+        } catch (e: Exception) {
+        }
+    }
+
+    /** أثناء جرّ شريط التقديم: حرّك المؤشر على الشاشة بس من غير ما ننطّط المشغّل. (Build 54) */
+    fun onSeekDrag(ms: Int) {
+        isSeekingAudio = true
+        playPositionMs = clampSeekMs(ms, playDurationMs)
+    }
+
+    /** يحدّد موضع التقديم جوه [0, المدة] — منطق نقي بيتختبر لوحده. (Build 54) */
+    private fun clampSeekMs(ms: Int, durationMs: Int): Int =
+        ms.coerceIn(0, maxOf(0, durationMs))
+
+    /** يشغّل الجزء اللي اتولد قبل ما التوليد يقف — من ملف المقاطع المحفوظ،
+     *  من غير ما يمسّ الصوت الكامل. (Build 54) */
+    fun playPartialAudio() {
+        if (isSpeaking || isExtracting) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val pcm = repo.loadSpeechPartialPcm()
+            if (pcm == null) {
+                withContext(Dispatchers.Main) { speakStatus = "مفيش جزء محفوظ" }
+                return@launch
+            }
+            val wavFile = File(getApplication<Application>().cacheDir, "partial-speech.wav")
+            try {
+                wavFile.writeBytes(AudioUtils.pcmToWav(pcm, 24000))
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { speakStatus = "مش قادر أجهّز الجزء المحفوظ" }
+                return@launch
+            }
+            withContext(Dispatchers.Main) { playFileFresh(wavFile) }
+        }
+    }
+
+    /** يحدّث موضع التشغيل على الشاشة كل نص ثانية طول ما الصوت شغال. (Build 54) */
+    private fun startPositionPolling() {
+        stopPositionPolling()
+        positionPollJob = viewModelScope.launch {
+            while (isPlaying) {
+                try {
+                    val p = player
+                    if (p != null && !isSeekingAudio) {
+                        playPositionMs = p.currentPosition
+                        playDurationMs = p.duration
+                    }
+                } catch (e: Exception) {
+                }
+                delay(500)
+            }
+        }
+    }
+
+    private fun stopPositionPolling() {
+        positionPollJob?.cancel()
+        positionPollJob = null
+    }
+
+    private fun onPlaybackFinished() {
+        stopPositionPolling()
+        isPlaying = false
+        isPaused = false
+        pausedPositionMs = 0
+        playPositionMs = 0
+    }
+
+    /** يوقف المشغّل خالص ويمسح موضعه — للاستخدام الداخلي قبل تحميل ملف جديد. (Build 54) */
+    private fun releasePlayer() {
+        stopPositionPolling()
         try {
             player?.stop()
         } catch (ignored: Exception) {
@@ -891,7 +1033,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (ignored: Exception) {
         }
         player = null
+        playingFile = null
         isPlaying = false
+        isPaused = false
+        pausedPositionMs = 0
+        playPositionMs = 0
+        playDurationMs = 0
+    }
+
+    fun stopAudio() {
+        releasePlayer()
     }
 
     // ---------- استخراج نص من ملف أو صورة ----------
@@ -1080,6 +1231,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             isCheckingUpdate = false
         }
+    }
+
+    // ---------- الاستهلاك (Build 54) ----------
+    /** عدّادات الاستهلاك المحلي (من الـ repo — بتتعدّ لما الطلب ينجح فعلاً). */
+    val usageStore get() = repo.usage
+    /** بيزيد كل ما الاستهلاك يتحدّث — عشان شاشة الإعدادات تعيد رسم الأرقام. */
+    var usageVersion by mutableStateOf(0)
+        private set
+    /** رصيد ElevenLabs الحقيقي من السيرفر (null = لسه متجابش أو مفيش مفتاح). */
+    var elevenLabsBalance by mutableStateOf<GeminiRepository.ElevenLabsBalance?>(null)
+        private set
+    /** true لو جلب رصيد ElevenLabs شغال دلوقتي (عشان زرار «حدّث» يتعطل). */
+    var isFetchingElevenLabsBalance by mutableStateOf(false)
+        private set
+    /** true لو آخر محاولة جلب رصيد ElevenLabs فشلت. */
+    var elevenLabsBalanceError by mutableStateOf(false)
+        private set
+    /** رسالة بعد تصفير العدادات. */
+    var usageResetMessage by mutableStateOf("")
+        private set
+
+    /** يحدّث أرقام الاستهلاك في الشاشة + يجيب رصيد ElevenLabs الحقيقي من السيرفر.
+     *  بيتنده لما شاشة الإعدادات تتفتح، وكل ما المستخدم يدوس «حدّث».
+     *  فشل الجلب مش بيقتل الشاشة — بيظهر «تعذّر جلب الرصيد» بس. */
+    fun refreshUsage() {
+        usageVersion++
+        if (elevenLabsApiKey.isBlank() || isFetchingElevenLabsBalance) return
+        viewModelScope.launch {
+            isFetchingElevenLabsBalance = true
+            elevenLabsBalanceError = false
+            repo.fetchElevenLabsBalance(elevenLabsApiKey.trim())
+                .onSuccess { elevenLabsBalance = it }
+                .onFailure { elevenLabsBalanceError = true }
+            isFetchingElevenLabsBalance = false
+        }
+    }
+
+    /** يصفّر كل العدّادات المحلية (يدوي بس — مفيش تصفير تلقائي لما المفتاح يتغيّر،
+     *  لأن مفتاح جديد في نفس الحساب/المشروع بيشارك نفس الليمت). */
+    fun resetUsageCounters() {
+        usageStore.resetAll()
+        usageResetMessage = "اتصفّرت العدادات"
+        usageVersion++
     }
 
     override fun onCleared() {
