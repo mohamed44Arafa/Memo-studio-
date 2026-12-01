@@ -1000,7 +1000,9 @@ class GeminiRepository(private val context: Context) {
                 cartesiaApiKey2 = cartesiaApiKey2,
                 groqApiKey = groqApiKey,
                 groqApiKey2 = groqApiKey2,
-                openRouterApiKey = openRouterApiKey
+                openRouterApiKey = openRouterApiKey,
+                // (Build 59 fix: تمرير صوت VoiceTuT المختار للبودكاست.)
+                voiceTutSpeaker = voiceTutSpeaker
             )
         }
         return try {
@@ -1178,7 +1180,9 @@ class GeminiRepository(private val context: Context) {
         cartesiaApiKey2: String = "",
         groqApiKey: String = "",
         groqApiKey2: String = "",
-        openRouterApiKey: String = ""
+        openRouterApiKey: String = "",
+        // (Build 59 fix: صوت VoiceTuT المختار — كان ناقص هنا فالبناء وقع.)
+        voiceTutSpeaker: String = ""
     ): Result<File> {
         return try {
             onStatus("بنحوّل النص لحوار بودكاست…")
