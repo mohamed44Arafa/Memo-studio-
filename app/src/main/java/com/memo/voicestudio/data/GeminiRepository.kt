@@ -844,6 +844,37 @@ class GeminiRepository(private val context: Context) {
         }
     }
 
+    /** طول ملف المقاطع المحفوظ بالبايت — للتشغيل المباشر (بيعرف لو مقطع جديد نزل). (Build 57) */
+    fun partialPcmLength(): Long {
+        return try {
+            val file = File(context.filesDir, PARTIAL_PCM_FILE)
+            if (file.exists()) file.length() else 0L
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
+    /** بايتات المقاطع المحفوظ من أول `offset` — null لو مفيش جديد. (Build 57) */
+    fun loadSpeechPartialPcmSince(offset: Long): ByteArray? {
+        return try {
+            val file = File(context.filesDir, PARTIAL_PCM_FILE)
+            if (!file.exists() || file.length() <= 0) return null
+            val from = offset.coerceIn(0L, file.length())
+            if (from >= file.length()) return null
+            java.io.FileInputStream(file).use { input ->
+                var skipped = 0L
+                while (skipped < from) {
+                    val s = input.skip(from - skipped)
+                    if (s <= 0) break
+                    skipped += s
+                }
+                input.readBytes()
+            }.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** يمسح حالة الاستكمال (بعد نجاح التوليد أو بدء نص جديد). */
     fun clearSpeechPartial() {
         try { File(context.filesDir, PARTIAL_PCM_FILE).delete() } catch (ignored: Exception) { }

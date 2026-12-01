@@ -795,6 +795,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else "اتلغى الحفظ — مش هيظهر لما تفتح التطبيق تاني"
     }
 
+    /** يمسح نتيجة التفريغ المحفوظة من التطبيق — بعد تأكيد المستخدم. (Build 57) */
+    fun deleteSavedTranscription() {
+        TranscriptionStore.deleteSavedResult(getApplication())
+        TranscriptionStore.update { it.copy(result = "") }
+        settings.isTranscriptionSaved = false
+        isTranscriptionSaved = false
+        transResult = ""
+        sharedText = ""
+        transStatus = "اتمسح المحفوظ ✔"
+    }
+
     /** ملف النص المحفوظ مع الصوت (بيتكتب لما يتداس "حفظ في التطبيق" في شاشة النطق). */
     private val savedSpeechTextFile get() = File(getApplication<Application>().cacheDir, "saved-speech-text.txt")
 
@@ -820,6 +831,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             speakStatus = "اتلغى الحفظ — مش هيظهر لما تفتح التطبيق تاني"
         }
+    }
+
+    /** يمسح صوت محفوظ (عادي أو بودكاست) من التطبيق — بعد تأكيد المستخدم.
+     *  لو الصوت ده هو اللي شغال أو المحمّل دلوقتي، التشغيل بيقف الأول.
+     *  النص المحفوظ مع الصوت بيتمسح بس لما الخانتين يفضوا. (Build 57) */
+    fun deleteSavedAudio(kind: String) {
+        val file = if (kind == "podcast") podcastAudioFile else voiceAudioFile
+        if (file == null) return
+        if (playingFile == file || audioFile == file) {
+            stopAudio()
+            audioFile = null
+        }
+        val otherExists = if (kind == "podcast") voiceAudioFile != null else podcastAudioFile != null
+        SpeechStore.deleteAudio(getApplication(), kind)
+        if (kind == "podcast") podcastAudioFile = null else voiceAudioFile = null
+        val effects = audioDeleteEffects(kind, otherExists)
+        if (effects.clearSavedFlag) {
+            isAudioSaved = false
+            settings.isAudioSaved = false
+            viewModelScope.launch(Dispatchers.IO) {
+                try { savedSpeechTextFile.delete() } catch (e: Exception) { }
+            }
+        }
+        speakStatus = "اتمسح المحفوظ ✔"
     }
 
     fun useTranscriptionAsSpeakText() {
@@ -1082,6 +1117,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playAudio() {
+        // (Build 57: التشغيل المباشر — استئناف من نفس المقطع والمكان.)
+        if (isLivePlaying) {
+            if (isPaused && livePlayer != null) {
+                try {
+                    livePlayer?.seekTo(livePausedOffsetMs)
+                    livePlayer?.start()
+                    isPlaying = true
+                    isPaused = false
+                    startPositionPolling()
+                } catch (e: Exception) {
+                    speakStatus = "مش قادر أشغّل الصوت: ${e.message ?: ""}"
+                }
+            } else if (isLiveWaiting && liveCurrentIndex + 1 < liveSegments.size) {
+                // مستني وكان فيه مقطع نزل — شغّله فورًا من غير ما تستنى المراقب.
+                isLiveWaiting = false
+                playLiveSegment(liveCurrentIndex + 1, 0)
+            }
+            return
+        }
         // (Build 54: لو متوقف مؤقتًا، كمّل من نفس المكان مش من الأول.)
         if (isPaused && player != null) {
             try {
@@ -1146,6 +1200,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** إيقاف مؤقت — بيحفظ المكان عشان «تشغيل» تكمّل منه. (Build 54) */
     fun pauseAudio() {
+        // (Build 57: الإيقاف المؤقت في المباشر بيوقف الصوت بس — التوليد بيكمّل.)
+        if (isLivePlaying) {
+            val p = livePlayer ?: return
+            if (!isPlaying) return
+            try {
+                livePausedOffsetMs = p.currentPosition
+                p.pause()
+            } catch (e: Exception) {
+            }
+            stopPositionPolling()
+            playPositionMs = liveBaseMs + livePausedOffsetMs
+            isPlaying = false
+            isPaused = true
+            return
+        }
         val p = player ?: return
         if (!isPlaying) return
         try {
@@ -1161,6 +1230,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** يقدّم/يأخّر التشغيل — شغال أثناء التشغيل وأثناء الإيقاف المؤقت. (Build 54) */
     fun seekAudioTo(ms: Int) {
+        // (Build 57: التقديم في المباشر بينطّط بين المقاطع المتاحة.)
+        if (isLivePlaying) {
+            liveSeekTo(ms)
+            return
+        }
         val p = player ?: return
         val target = clampSeekMs(ms, try { p.duration } catch (e: Exception) { 0 })
         isSeekingAudio = false
@@ -1203,16 +1277,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** يحدّث موضع التشغيل على الشاشة كل نص ثانية طول ما الصوت شغال. (Build 54) */
+    /** يحدّث موضع التشغيل على الشاشة كل نص ثانية طول ما الصوت شغال. (Build 54)
+     *  (Build 57: في المباشر الموضع = المقاطع اللي خلصت + موضع المقطع الحالي،
+     *  والمدة = كل المقاطع المتاحة لحد دلوقتي.) */
     private fun startPositionPolling() {
         stopPositionPolling()
         positionPollJob = viewModelScope.launch {
             while (isPlaying) {
                 try {
-                    val p = player
+                    val p = if (isLivePlaying) livePlayer else player
                     if (p != null && !isSeekingAudio) {
-                        playPositionMs = p.currentPosition
-                        playDurationMs = p.duration
+                        playPositionMs = (if (isLivePlaying) liveBaseMs else 0) + p.currentPosition
+                        playDurationMs = if (isLivePlaying) liveQueuedMs else p.duration
                     }
                 } catch (e: Exception) {
                 }
@@ -1236,6 +1312,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** يوقف المشغّل خالص ويمسح موضعه — للاستخدام الداخلي قبل تحميل ملف جديد. (Build 54) */
     private fun releasePlayer() {
+        // (Build 57: أي تشغيل عادي جديد بيقفل المباشر الأول.)
+        stopLivePlayback()
         stopPositionPolling()
         try {
             player?.stop()
@@ -1256,6 +1334,267 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopAudio() {
         releasePlayer()
+    }
+
+    // ---------- التشغيل المباشر أثناء التوليد (Build 57) ----------
+    // الفكرة: التوليد بيضيف مقاطع لملف الـ PCM المحفوظ أول بأول، والمشغّل
+    // المباشر بيقرأ البايتات الجديدة كل ثانية ويحوّلها لملفات WAV صغيرة
+    // (مقطع ورا مقطع) ويشغّلها ورا بعض — فالمستخدم يسمع اللي اتولد
+    // والتوليد لسه شغال، من غير ما يستنى الملف كله.
+
+    /** مقطع مباشر واحد — ملف WAV صغير من بايتات PCM جديدة. */
+    private data class LiveSegment(val file: File, val pcmBytes: Long, val durationMs: Int)
+
+    /** التشغيل المباشر شغال (بيسمع والمقاطع بتتولد). */
+    var isLivePlaying by mutableStateOf(false)
+        private set
+    /** التشغيل المباشر خلّص المقاطع المتاحة وبيستنى المقطع اللي بعده. */
+    var isLiveWaiting by mutableStateOf(false)
+        private set
+
+    private var livePlayer: MediaPlayer? = null
+    private var liveWatchJob: Job? = null
+    private val liveSegments = mutableListOf<LiveSegment>()
+    private var liveCurrentIndex = 0
+    /** مجموع مدد المقاطع اللي قبل المقطع الحالي — لموضع شريط التقديم. */
+    private var liveBaseMs = 0
+    /** مجموع مدد كل المقاطع المتاحة لحد دلوقتي — المدة اللي بيوريها الشريط. */
+    private var liveQueuedMs = 0
+    /** بايتات PCM اللي اتحوّلت لمقاطع مباشرة لحد دلوقتي. */
+    private var liveQueuedPcmBytes = 0L
+    /** المقطع الأخير من الملف النهائي اتضاف للقائمة. */
+    private var liveFinalAppended = false
+    /** إمتى التوليد اتلاحظ إنه خلص (عشان نستنى الملف النهائي شوية). */
+    private var liveGenEndedAt = 0L
+    /** مكان الإيقاف المؤقت في التشغيل المباشر (الإزاحة جوه المقطع الحالي). */
+    private var livePausedOffsetMs = 0
+
+    /** يحوّل بايتات PCM جديدة لملف WAV صغير في قائمة التشغيل المباشر. */
+    private fun writeLiveSegment(pcm: ByteArray): LiveSegment {
+        val index = liveSegments.size
+        val file = File(getApplication<Application>().cacheDir, "live-seg-$index.wav")
+        file.writeBytes(AudioUtils.pcmToWav(pcm, 24000))
+        return LiveSegment(file, pcm.size.toLong(), AudioUtils.pcm16MonoDurationMs(pcm.size.toLong()))
+    }
+
+    /** يبدأ التشغيل المباشر: يشغّل المقاطع اللي اتولدت لحد دلوقتي، والمقاطع
+     *  الجديدة بتنزل ورا بعضها لوحدها طول ما التوليد شغال. (Build 57) */
+    fun startLivePlayback() {
+        if (isLivePlaying) return
+        // لو صوت عادي شغال، وقّفه الأول عشان المباشر ياخد المشغّل.
+        if (isPlaying || isPaused) releasePlayer()
+        viewModelScope.launch(Dispatchers.IO) {
+            val pcm = repo.loadSpeechPartialPcm()
+            if (pcm == null || pcm.isEmpty()) {
+                withContext(Dispatchers.Main) { speakStatus = "لسه مفيش مقطع جاهز — استنى شوية" }
+                return@launch
+            }
+            val first = writeLiveSegment(pcm)
+            withContext(Dispatchers.Main) {
+                liveSegments.clear()
+                liveSegments.add(first)
+                liveQueuedPcmBytes = pcm.size.toLong()
+                liveQueuedMs = first.durationMs
+                liveCurrentIndex = 0
+                liveBaseMs = 0
+                liveFinalAppended = false
+                liveGenEndedAt = 0L
+                isLivePlaying = true
+                isLiveWaiting = false
+                playLiveSegment(0, 0)
+                startLiveWatch()
+            }
+        }
+    }
+
+    /** يشغّل مقطع مباشر من القائمة — من غير ما يمسّ المشغّل العادي. (Build 57) */
+    private fun playLiveSegment(index: Int, offsetMs: Int, autoStart: Boolean = true) {
+        val seg = liveSegments.getOrNull(index) ?: return
+        try {
+            try {
+                livePlayer?.stop()
+            } catch (ignored: Exception) {
+            }
+            try {
+                livePlayer?.release()
+            } catch (ignored: Exception) {
+            }
+            livePlayer = MediaPlayer().apply {
+                setDataSource(seg.file.absolutePath)
+                setOnCompletionListener { onLiveSegmentFinished() }
+                prepare()
+                if (offsetMs > 0) seekTo(offsetMs)
+                if (autoStart) start()
+            }
+            liveCurrentIndex = index
+            liveBaseMs = liveSegments.take(index).sumOf { it.durationMs }
+            playDurationMs = liveQueuedMs
+            playPositionMs = liveBaseMs + offsetMs
+            isPlaying = autoStart
+            isPaused = !autoStart
+            if (autoStart) startPositionPolling()
+        } catch (e: Exception) {
+            speakStatus = "مش قادر أشغّل الصوت: ${e.message ?: ""}"
+        }
+    }
+
+    /** مقطع مباشر خلص — اللي بعده، أو استنى، أو اقفل المباشر. (Build 57) */
+    private fun onLiveSegmentFinished() {
+        if (!isLivePlaying) return
+        when (liveNextAction(liveSegments.size, liveCurrentIndex, isSpeaking)) {
+            LiveNextAction.PLAY_NEXT -> playLiveSegment(liveCurrentIndex + 1, 0)
+            LiveNextAction.WAIT -> {
+                isLiveWaiting = true
+                isPlaying = false
+                isPaused = false
+                stopPositionPolling()
+                playPositionMs = liveQueuedMs
+            }
+            LiveNextAction.END -> endLivePlayback()
+        }
+    }
+
+    /** مراقب التشغيل المباشر: كل ثانية يشوف لو مقطع جديد نزل، ولو التوليد
+     *  خلص يضيف المقطع الأخير من الملف النهائي. (Build 57) */
+    private fun startLiveWatch() {
+        liveWatchJob?.cancel()
+        liveWatchJob = viewModelScope.launch {
+            while (isLivePlaying) {
+                delay(1000)
+                if (!isLivePlaying) break
+                // 1) مقاطع جديدة من ملف الـ PCM المحفوظ.
+                if (!liveFinalAppended) {
+                    val partialLen = withContext(Dispatchers.IO) { repo.partialPcmLength() }
+                    if (!isLivePlaying) break
+                    if (liveHasNewBytes(partialLen, liveQueuedPcmBytes)) {
+                        val newBytes = withContext(Dispatchers.IO) {
+                            repo.loadSpeechPartialPcmSince(liveQueuedPcmBytes)
+                        }
+                        if (!isLivePlaying) break
+                        if (newBytes != null && newBytes.isNotEmpty()) {
+                            val seg = withContext(Dispatchers.IO) { writeLiveSegment(newBytes) }
+                            liveSegments.add(seg)
+                            liveQueuedPcmBytes += newBytes.size.toLong()
+                            liveQueuedMs += seg.durationMs
+                            if (isLivePlaying) playDurationMs = liveQueuedMs
+                            if (isLiveWaiting && liveCurrentIndex + 1 < liveSegments.size) {
+                                isLiveWaiting = false
+                                playLiveSegment(liveCurrentIndex + 1, 0)
+                            }
+                        }
+                    }
+                }
+                // 2) التوليد خلص؟ ضيف المقطع الأخير من الملف النهائي مرة واحدة.
+                if (!isSpeaking && !liveFinalAppended) {
+                    val final = audioFile
+                    if (final != null && final.exists()) {
+                        val remainder = withContext(Dispatchers.IO) { readLiveFinalRemainder(final) }
+                        if (!isLivePlaying) break
+                        if (remainder != null && remainder.isNotEmpty()) {
+                            val seg = withContext(Dispatchers.IO) { writeLiveSegment(remainder) }
+                            liveSegments.add(seg)
+                            liveQueuedPcmBytes += remainder.size.toLong()
+                            liveQueuedMs += seg.durationMs
+                            if (isLivePlaying) playDurationMs = liveQueuedMs
+                            if (isLiveWaiting && liveCurrentIndex + 1 < liveSegments.size) {
+                                isLiveWaiting = false
+                                playLiveSegment(liveCurrentIndex + 1, 0)
+                            }
+                        }
+                        liveFinalAppended = true
+                        break
+                    } else {
+                        // التوليد خلص من غير ملف نهائي (اتلغى أو فشل) — استنى شوية
+                        // للملف وبعدين سيب القائمة تخلص زي التشغيل الجزئي.
+                        if (liveGenEndedAt == 0L) liveGenEndedAt = System.currentTimeMillis()
+                        else if (System.currentTimeMillis() - liveGenEndedAt > 3000) break
+                    }
+                }
+            }
+        }
+    }
+
+    /** بايتات المقطع الأخير من ملف WAV نهائي — اللي مش في ملف المقاطع المحفوظ
+     *  (ملف المقاطع مبيتحدّثش بالمقطع الأخير، لكن الملف النهائي فيه الكل). (Build 57) */
+    private fun readLiveFinalRemainder(finalFile: File): ByteArray? {
+        return try {
+            val bytes = finalFile.readBytes()
+            if (bytes.size <= 44) return null
+            val pcmSize = bytes.size - 44L
+            val remainder = liveFinalRemainder(pcmSize, liveQueuedPcmBytes)
+            if (remainder <= 0L) return null
+            bytes.copyOfRange(bytes.size - remainder.toInt(), bytes.size)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** يقدّم/يأخّر في التشغيل المباشر — بيلاقي المقطع اللي فيه الهدف. (Build 57) */
+    private fun liveSeekTo(ms: Int) {
+        if (liveSegments.isEmpty() || liveQueuedMs <= 0) return
+        val target = ms.coerceIn(0, liveQueuedMs)
+        if (target >= liveQueuedMs) {
+            if (isSpeaking) {
+                // آخر الصوت المتاح — استنى المقطع اللي بعده.
+                isLiveWaiting = true
+                isPlaying = false
+                isPaused = false
+                stopPositionPolling()
+                playPositionMs = liveQueuedMs
+            }
+            return
+        }
+        val mapping = liveSeekMapping(liveSegments.map { it.durationMs }, target) ?: return
+        val wasPlaying = isPlaying
+        val wasWaiting = isLiveWaiting
+        isLiveWaiting = false
+        playLiveSegment(mapping.first, mapping.second, autoStart = wasPlaying || wasWaiting)
+        if (!wasPlaying && !wasWaiting) {
+            livePausedOffsetMs = mapping.second
+            playPositionMs = target
+        }
+    }
+
+    /** يقفل التشغيل المباشر بعد ما الصوت خلص — من غير ما يمسّ الصوت النهائي. (Build 57) */
+    private fun endLivePlayback() {
+        stopLivePlayback()
+        isPlaying = false
+        isPaused = false
+        playPositionMs = 0
+    }
+
+    /** يوقف التشغيل المباشر خالص ويمسح مقاطعه المؤقتة. (Build 57) */
+    private fun stopLivePlayback() {
+        liveWatchJob?.cancel()
+        liveWatchJob = null
+        try {
+            livePlayer?.stop()
+        } catch (ignored: Exception) {
+        }
+        try {
+            livePlayer?.release()
+        } catch (ignored: Exception) {
+        }
+        livePlayer = null
+        isLivePlaying = false
+        isLiveWaiting = false
+        // مسح ملفات المقاطع المؤقتة (الصوت النهائي محفوظ في خانته مش هنا).
+        val files = liveSegments.map { it.file }
+        liveSegments.clear()
+        liveCurrentIndex = 0
+        liveBaseMs = 0
+        liveQueuedMs = 0
+        liveQueuedPcmBytes = 0L
+        liveFinalAppended = false
+        liveGenEndedAt = 0L
+        viewModelScope.launch(Dispatchers.IO) {
+            files.forEach {
+                try {
+                    it.delete()
+                } catch (ignored: Exception) {
+                }
+            }
+        }
     }
 
     // ---------- استخراج نص من ملف أو صورة ----------
@@ -1493,6 +1832,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        liveWatchJob?.cancel()
+        try {
+            livePlayer?.release()
+        } catch (ignored: Exception) {
+        }
+        livePlayer = null
         try {
             player?.release()
         } catch (ignored: Exception) {
@@ -1500,3 +1845,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         player = null
     }
 }
+
+// ---------- منطق التشغيل المباشر والمسح — نقي بيتختبر لوحده (Build 57) ----------
+
+/** قرار التشغيل المباشر لما مقطع يخلص. */
+internal enum class LiveNextAction { PLAY_NEXT, WAIT, END }
+
+/** اللي بعده: مقطع تاني، أو استنى المقطع اللي بعده، أو اقفل المباشر. */
+internal fun liveNextAction(queueSize: Int, currentIndex: Int, generating: Boolean): LiveNextAction =
+    when {
+        currentIndex + 1 < queueSize -> LiveNextAction.PLAY_NEXT
+        generating -> LiveNextAction.WAIT
+        else -> LiveNextAction.END
+    }
+
+/** لاقي المقطع والإزاحة جواه لموضع معين — null لو مفيش مقاطع. */
+internal fun liveSeekMapping(durationsMs: List<Int>, targetMs: Int): Pair<Int, Int>? {
+    if (durationsMs.isEmpty()) return null
+    val total = durationsMs.sum()
+    val target = targetMs.coerceIn(0, total)
+    if (target >= total) return Pair(durationsMs.size - 1, durationsMs.last())
+    var acc = 0
+    for ((i, d) in durationsMs.withIndex()) {
+        if (target < acc + d) return Pair(i, target - acc)
+        acc += d
+    }
+    return Pair(durationsMs.size - 1, durationsMs.last())
+}
+
+/** بايتات المقطع الأخير من ملف WAV كامل — الفرق بين صوته الكامل واللي اتشغّل. */
+internal fun liveFinalRemainder(wavPcmBytes: Long, queuedBytes: Long): Long =
+    (wavPcmBytes - queuedBytes).coerceAtLeast(0L)
+
+/** فيه بايتات جديدة من أول `queuedBytes`؟ */
+internal fun liveHasNewBytes(fileLength: Long, queuedBytes: Long): Boolean =
+    fileLength > queuedBytes
+
+/** قرار مسح صوت محفوظ: إيه اللي يتمسح معاه. */
+internal data class AudioDeleteEffects(
+    val deleteLegacy: Boolean,
+    val clearSavedFlag: Boolean,
+    val deleteSavedText: Boolean
+)
+
+/** مسح خانة: ملف النسخ القديمة بيتمسح مع الصوت العادي بس، وعلامة الحفظ
+ *  والنص المحفوظ بيتمسحوا بس لما الخانة التانية تكون فاضية. */
+internal fun audioDeleteEffects(kind: String, otherSlotExists: Boolean): AudioDeleteEffects =
+    AudioDeleteEffects(
+        deleteLegacy = kind != "podcast",
+        clearSavedFlag = !otherSlotExists,
+        deleteSavedText = !otherSlotExists
+    )

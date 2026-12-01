@@ -240,6 +240,12 @@ object AudioUtils {
         }
     }
 
+    /** مدة صوت PCM خام (16-bit مونو) بالمللي ثانية من عدد بايتاته — منطق نقي بيتختبر لوحده. (Build 57) */
+    fun pcm16MonoDurationMs(pcmBytes: Long, sampleRate: Int = 24000): Int {
+        if (pcmBytes <= 0 || sampleRate <= 0) return 0
+        return (pcmBytes * 1000L / (sampleRate.toLong() * 2L)).toInt()
+    }
+
     /** يحوّل صوت PCM خام (16-bit، مونو) إلى ملف WAV كامل بالهيدر. */
     fun pcmToWav(pcm: ByteArray, sampleRate: Int): ByteArray {
         val totalDataLen = pcm.size + 36

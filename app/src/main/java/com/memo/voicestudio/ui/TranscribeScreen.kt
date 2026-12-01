@@ -48,6 +48,8 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
 
     var pickError by remember { mutableStateOf("") }
     var linkText by remember { mutableStateOf("") }
+    /** تأكيد مسح التفريغ المحفوظ («امسح؟» — تأكيد من خطوتين). (Build 57) */
+    var confirmDeleteTranscription by remember { mutableStateOf(false) }
 
     fun handlePicked(uri: Uri?, defaultName: String) {
         if (uri == null) return
@@ -243,6 +245,36 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
                 onClick = { viewModel.toggleSaveTranscription() },
                 modifier = Modifier.fillMaxWidth().height(52.dp)
             ) { Text(if (viewModel.isTranscriptionSaved) "✔ محفوظ في التطبيق" else "💾 حفظ في التطبيق", fontSize = 16.sp) }
+            // (Build 57: مسح التفريغ المحفوظ — تأكيد من خطوتين، بدل ما تحفظ
+            // حاجة تانية فوقه عشان تمسحه.)
+            if (viewModel.isTranscriptionSaved) {
+                Spacer(Modifier.height(12.dp))
+                if (!confirmDeleteTranscription) {
+                    OutlinedButton(
+                        onClick = { confirmDeleteTranscription = true },
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) { Text("🗑️ امسح المحفوظ", fontSize = 16.sp) }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("امسح التفريغ المحفوظ؟", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.deleteSavedTranscription()
+                                confirmDeleteTranscription = false
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("تأكيد", fontSize = 15.sp) }
+                        OutlinedButton(
+                            onClick = { confirmDeleteTranscription = false },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("إلغاء", fontSize = 15.sp) }
+                    }
+                }
+            }
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {

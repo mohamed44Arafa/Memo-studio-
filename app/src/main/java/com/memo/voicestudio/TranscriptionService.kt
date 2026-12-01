@@ -68,6 +68,16 @@ object TranscriptionStore {
             null
         }
     }
+
+    /** يمسح نتيجة التفريغ المحفوظة. (Build 57) */
+    fun deleteSavedResult(context: Context): Boolean {
+        return try {
+            val file = File(context.cacheDir, LAST_RESULT_FILE)
+            if (file.exists()) file.delete() else false
+        } catch (e: Exception) {
+            false
+        }
+    }
 }
 
 /**
@@ -153,6 +163,25 @@ object SpeechStore {
             voice != null -> voice
             else -> podcast
         }
+    }
+
+    /** يمسح الصوت المحفوظ لنوع معين — وبيمسح ملف النسخ القديمة مع الصوت العادي
+     *  عشان ميرجعش بالترحيل لما التطبيق يتفتح تاني. (Build 57) */
+    fun deleteAudio(context: Context, kind: String): Boolean {
+        var deleted = false
+        try {
+            val file = File(context.cacheDir, audioFileNameForKind(kind))
+            if (file.exists() && file.delete()) deleted = true
+        } catch (e: Exception) {
+        }
+        if (kind != "podcast") {
+            try {
+                val legacy = File(context.cacheDir, LAST_AUDIO_FILE)
+                if (legacy.exists() && legacy.delete()) deleted = true
+            } catch (e: Exception) {
+            }
+        }
+        return deleted
     }
 }
 

@@ -53,6 +53,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     var voiceMenuExpanded by remember { mutableStateOf(false) }
+    /** خانة الصوت اللي المستخدم أكّد مسحها («امسح؟» — تأكيد من خطوتين). (Build 57) */
+    var confirmDeleteAudio by remember { mutableStateOf<String?>(null) }
 
     val photoFile = remember {
         File(context.cacheDir, "photo_${System.currentTimeMillis()}.jpg")
@@ -375,6 +377,25 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                     )
                 }
             }
+            // (Build 57: اسمع وأنت بتولّد — زرار التشغيل المباشر بيظهر أول ما مقطع يخلص.)
+            if (viewModel.isSpeaking && viewModel.speakChunkCurrent > 0 && !viewModel.isLivePlaying) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { viewModel.startLivePlayback() },
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) { Text("▶ اسمع دلوقتي", fontSize = 16.sp) }
+            }
+            if (viewModel.isLivePlaying) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        viewModel.isLiveWaiting -> "بستنى المقطع اللي بعده…"
+                        viewModel.isSpeaking -> "🔴 بتسمع دلوقتي والتوليد لسه شغال"
+                        else -> "بتسمع باقي الصوت…"
+                    },
+                    fontSize = 14.sp
+                )
+            }
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
                 onClick = { viewModel.cancelCurrentJob() },
@@ -397,7 +418,9 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
 
         // (Build 54: البلوك ده بيظهر كمان لو فيه جزء مولّد بس من غير صوت كامل،
         // عشان زرار التشغيل والشريط يشتغلوا على الجزء المحفوظ.)
-        if (viewModel.audioFile != null || viewModel.hasSpeechPartial) {
+        // (Build 57: وبيظهر كمان أثناء التشغيل المباشر — زرار الإيقاف المؤقت
+        // والشريط بيتحكموا في المباشر.)
+        if (viewModel.audioFile != null || viewModel.hasSpeechPartial || viewModel.isLivePlaying) {
             Spacer(Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -422,7 +445,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                 }
             }
             // (Build 54: شريط التقديم + تقديم/تأخير 10 ثواني — يظهر طول ما فيه صوت شغال أو متوقف مؤقتًا.)
-            if (viewModel.isPlaying || viewModel.isPaused) {
+            // (Build 57: وبيظهر كمان والمباشر مستني المقطع اللي بعده — عشان ترجع تسمع اللي فات.)
+            if (viewModel.isPlaying || viewModel.isPaused || viewModel.isLiveWaiting) {
                 Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -453,6 +477,11 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) { Text("10 ث ⏩", fontSize = 16.sp) }
                 }
+                // (Build 57: في المباشر المدة دي اللي اتولد لحد دلوقتي مش المدة الكاملة.)
+                if (viewModel.isLivePlaying && viewModel.isSpeaking) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("المدة دي اللي اتولد لحد دلوقتي — لسه بيتولد…", fontSize = 14.sp)
+                }
             }
             if (viewModel.audioFile != null) {
                 Spacer(Modifier.height(12.dp))
@@ -481,6 +510,32 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         onClick = { viewModel.voiceAudioFile?.let { viewModel.playAudioFile(it) } },
                         modifier = Modifier.height(48.dp)
                     ) { Text("تشغيل ▶", fontSize = 16.sp) }
+                    // (Build 57: مسح الصوت المحفوظ — تأكيد من خطوتين.)
+                    OutlinedButton(
+                        onClick = { confirmDeleteAudio = "voice" },
+                        modifier = Modifier.height(48.dp)
+                    ) { Text("🗑️", fontSize = 16.sp) }
+                }
+                if (confirmDeleteAudio == "voice") {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("امسح الصوت ده؟", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.deleteSavedAudio("voice")
+                                confirmDeleteAudio = null
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("تأكيد", fontSize = 15.sp) }
+                        OutlinedButton(
+                            onClick = { confirmDeleteAudio = null },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("إلغاء", fontSize = 15.sp) }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -495,6 +550,32 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                         onClick = { viewModel.podcastAudioFile?.let { viewModel.playAudioFile(it) } },
                         modifier = Modifier.height(48.dp)
                     ) { Text("تشغيل ▶", fontSize = 16.sp) }
+                    // (Build 57: مسح الصوت المحفوظ — تأكيد من خطوتين.)
+                    OutlinedButton(
+                        onClick = { confirmDeleteAudio = "podcast" },
+                        modifier = Modifier.height(48.dp)
+                    ) { Text("🗑️", fontSize = 16.sp) }
+                }
+                if (confirmDeleteAudio == "podcast") {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("امسح البودكاست ده؟", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.deleteSavedAudio("podcast")
+                                confirmDeleteAudio = null
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("تأكيد", fontSize = 15.sp) }
+                        OutlinedButton(
+                            onClick = { confirmDeleteAudio = null },
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("إلغاء", fontSize = 15.sp) }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
