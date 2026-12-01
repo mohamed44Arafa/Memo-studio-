@@ -55,6 +55,11 @@ class ProviderFailureException(message: String) : Exception(message)
  *  perDay = false يعني ليمت الدقيقة (الانتظار 65 ثانية غالبًا بيكفي). (Build 53) */
 class GeminiQuotaException(val perDay: Boolean) : RateLimitException()
 
+/** (Build 56) مفاتيح المزوّد بالترتيب — الأول افتراضي، والتاني احتياطي
+ *  (من حساب تاني). الفاضي والمكرر بيتشالوا، فلو مفيش مفتاح تاني بترجع الأول بس. */
+fun keysFor(key1: String, key2: String): List<String> =
+    listOf(key1.trim(), key2.trim()).filter { it.isNotEmpty() }.distinct()
+
     /** يرمي الاستثناء المناسب لرد غير ناجح: رفض المزوّد للطلب (400) أو أخطاء السيرفر (5xx) تتبدّل للبديل، والباقي خطأ عادي بنفس رسالته. */
     private fun throwServiceError(prefix: String, code: Int, detail: String): Nothing {
         val msg = "$prefix ($code)$detail"
@@ -169,6 +174,17 @@ class GeminiRepository(private val context: Context) {
         const val CARTESIA_FEMALE_VOICE = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4" // Skylar — ست
         const val CARTESIA_MALE_VOICE = "47c38ca4-5f35-497b-b1a3-415245fb35e1" // Daniel — راجل
         const val GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+        // (Build 56: شات Groq لكتابة حوار البودكاست — نفس مفتاح التفريغ، من غير تسجيل جديد.
+        // لاما 3.3 70B: 30 طلب/دقيقة، 1000 طلب/يوم، من غير كارت.)
+        const val GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+        const val GROQ_CHAT_MODEL = "llama-3.3-70b-versatile"
+        // (Build 56: شات OpenRouter لكتابة حوار البودكاست — بديل تالت بعد Groq.
+        // الموديلات اللي آخرها ‎:free ببلاش: 20 طلب/دقيقة، 50 طلب/يوم
+        // (1000/يوم بعد شراء 10 دولار رصيد مرة واحدة — مش مطلوب).
+        // قائمة الموديلات المجانية بتتغير، فـ 404/410 على الموديل بتتعامل كفشل مش كانهيار.)
+        const val OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+        const val OPENROUTER_CHAT_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+        const val OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
         const val DEEPGRAM_PROJECTS_URL = "https://api.deepgram.com/v1/projects"
         const val ELEVENLABS_USER_URL = "https://api.elevenlabs.io/v1/user"
         const val CARTESIA_VOICES_URL = "https://api.cartesia.ai/voices"
@@ -248,6 +264,36 @@ class GeminiRepository(private val context: Context) {
     }
 
     // ---------------- اختبار مفاتيح البدائل (نقطة تحقق رخيصة — من غير استهلاك رصيد) ----------------
+
+    /** (Build 56) يجرّب نفس الطلب بمفاتيح المزوّد واحد ورا التاني؛
+     *  يبدّل للمفتاح التاني بس لو الفشل من النوع اللي يستاهل التبديل
+     *  (ليمت/ضغط/رصيد/خطأ سيرفر — شوف isFallbackFailure). فشل من نوع تاني
+     *  (مفتاح غلط مثلاً) بيطلع فورًا من غير ما يجرّب المفتاح التاني.
+     *  مهلة الطلب (TimeoutCancellationException) بتتعامل كفشل يستاهل التبديل،
+     *  لكن إلغاء المستخدم (CancellationException) بيعدّي زي ما هو. */
+    private suspend fun <T> tryKeys(keys: List<String>, block: suspend (String) -> T): T {
+        var lastFailure: Exception? = null
+        for (key in keys) {
+            try {
+                return block(key)
+            } catch (e: TimeoutCancellationException) {
+                lastFailure = ProviderFailureException("المزوّد مردّش في الوقت — بنجرّب المفتاح التاني…")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFallbackFailure(e)) throw e
+                lastFailure = e
+            }
+        }
+        throw lastFailure ?: IllegalStateException("مفيش مفتاح متاح.")
+    }
+
+    /** اختبار مفتاح OpenRouter — GET /v1/key بيرجع معلومات المفتاح وبيحتاج مصادقة،
+     *  فـ 401 يعني المفتاح غلط. (Build 56) */
+    suspend fun testOpenRouterKey(key: String): Result<Unit> {
+        if (key.isBlank()) return Result.failure(IllegalStateException("حط مفتاح OpenRouter الأول."))
+        return testKeyEndpoint(OPENROUTER_KEY_URL, mapOf("Authorization" to "Bearer $key"))
+    }
 
     suspend fun testGroqKey(key: String): Result<Unit> {
         if (key.isBlank()) return Result.failure(IllegalStateException("حط مفتاح Groq الأول."))
@@ -381,16 +427,20 @@ class GeminiRepository(private val context: Context) {
         // تقدّم التفريغ: الجزء الحالي (يبدأ من 1) من إجمالي الأجزاء — للسيرفس والإشعار.
         onProgress: ((currentSegment: Int, totalSegments: Int) -> Unit)? = null,
         // المزوّد اللي شغال دلوقتي (Gemini/Groq/Deepgram) — للعرض في الواجهة.
-        onProvider: ((String) -> Unit)? = null
+        onProvider: ((String) -> Unit)? = null,
+        // (Build 56: المفتاح التاني لكل مزود — بيتجرّب لو الأول خلّص ليمته.)
+        apiKey2: String = "",
+        groqApiKey2: String = "",
+        deepgramApiKey2: String = ""
     ): Result<String> {
         val sttOrder = orderedProviders(
             transcriptionProvider,
             listOf("gemini", "groq", "deepgram")
         ) { provider ->
             when (provider) {
-                "gemini" -> apiKey.isNotBlank()
-                "groq" -> groqApiKey.isNotBlank()
-                "deepgram" -> deepgramApiKey.isNotBlank()
+                "gemini" -> apiKey.isNotBlank() || apiKey2.isNotBlank()
+                "groq" -> groqApiKey.isNotBlank() || groqApiKey2.isNotBlank()
+                "deepgram" -> deepgramApiKey.isNotBlank() || deepgramApiKey2.isNotBlank()
                 else -> false
             }
         }
@@ -437,7 +487,11 @@ class GeminiRepository(private val context: Context) {
                     // للملف الكامل (جزء واحد) نبعت الملف الأصلي لـ Groq و Deepgram —
                     // هما بيفكّوا ترميزه على سيرفرهم، فلو الصوت المستخرج عندنا فيه مشكلة، الأصلي يشتغل.
                     originalFile = if (segments.size == 1) source else null,
-                    originalMime = sourceMime
+                    originalMime = sourceMime,
+                    // (Build 56: المفتاح التاني لكل مزود.)
+                    apiKey2 = apiKey2,
+                    groqApiKey2 = groqApiKey2,
+                    deepgramApiKey2 = deepgramApiKey2
                 )
                 out.append(text).append("\n")
             }
@@ -474,7 +528,11 @@ class GeminiRepository(private val context: Context) {
         onProvider: ((String) -> Unit)? = null,
         // الملف الأصلي ونوعه — لـ Groq و Deepgram بس، لما التفريغ كله جزء واحد.
         originalFile: File? = null,
-        originalMime: String = ""
+        originalMime: String = "",
+        // (Build 56: المفتاح التاني لكل مزود.)
+        apiKey2: String = "",
+        groqApiKey2: String = "",
+        deepgramApiKey2: String = ""
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -487,29 +545,38 @@ class GeminiRepository(private val context: Context) {
                 return when (provider) {
                     "gemini" -> {
                         onStatus("بنرفع الجزء $segmentIndex من $totalSegments…")
-                        val fileName = uploadFile(seg, audioMime, apiKey)
-                        onStatus("بنستنى تجهيز الجزء $segmentIndex…")
-                        waitForFileActive(fileName, apiKey)
-                        onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments…")
-                        // لو Gemini هو المزود الوحيد المتاح، نعيد المحاولة مرة بعد 65 ثانية (السلوك الحالي).
-                        if (order.size == 1) transcribeFileWithRetry(fileName, audioMime, apiKey)
-                        else transcribeFile(fileName, audioMime, apiKey)
+                        // (Build 56: لو المفتاح الأول خلّص ليمته، نفس الجزء يتجرّب بالمفتاح التاني
+                        // قبل ما ننقل لـ Groq — الرفع والانتظار والتفريغ كلهم بالمفتاح التاني،
+                        // لأن الملف المرفوع بالمفتاح الأول مش متاح للمفتاح التاني.)
+                        tryKeys(keysFor(apiKey, apiKey2)) { key ->
+                            val fileName = uploadFile(seg, audioMime, key)
+                            onStatus("بنستنى تجهيز الجزء $segmentIndex…")
+                            waitForFileActive(fileName, key)
+                            onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments…")
+                            // لو Gemini هو المزود الوحيد المتاح، نعيد المحاولة مرة بعد 65 ثانية (السلوك الحالي).
+                            if (order.size == 1) transcribeFileWithRetry(fileName, audioMime, key)
+                            else transcribeFile(fileName, audioMime, key)
+                        }
                     }
                     "groq" -> {
                         if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments مع Groq…")
-                        transcribeWithGroq(
-                            originalFile ?: seg,
-                            if (originalFile != null) originalMime else audioMime,
-                            groqApiKey
-                        )
+                        tryKeys(keysFor(groqApiKey, groqApiKey2)) { key ->
+                            transcribeWithGroq(
+                                originalFile ?: seg,
+                                if (originalFile != null) originalMime else audioMime,
+                                key
+                            )
+                        }
                     }
                     "deepgram" -> {
                         if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments مع Deepgram…")
-                        transcribeWithDeepgram(
-                            originalFile ?: seg,
-                            if (originalFile != null) originalMime else audioMime,
-                            deepgramApiKey
-                        )
+                        tryKeys(keysFor(deepgramApiKey, deepgramApiKey2)) { key ->
+                            transcribeWithDeepgram(
+                                originalFile ?: seg,
+                                if (originalFile != null) originalMime else audioMime,
+                                key
+                            )
+                        }
                     }
                     else -> continue
                 }
@@ -582,7 +649,7 @@ class GeminiRepository(private val context: Context) {
      * بيستخدم generateContent مع fileData فيه لينك اليوتيوب، من غير تحميل الفيديو وبدون كابشن.
      * بيرمي IllegalStateException برسالة عربية جاهزة للعرض لو فشل (مشغول / مش متاح / مقدرش يفرّغه).
      */
-    suspend fun transcribeYouTubeByListening(videoUrl: String, apiKey: String): String {
+    suspend fun transcribeYouTubeByListening(videoUrl: String, apiKey: String, apiKey2: String = ""): String {
         val json = gson.toJson(
             GenerateRequest(
                 contents = listOf(
@@ -596,40 +663,46 @@ class GeminiRepository(private val context: Context) {
                 generationConfig = GenerationConfig(maxOutputTokens = 32768)
             )
         )
-        val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$apiKey")
-            .post(json.toRequestBody("application/json".toMediaType()))
-            .build()
-        try {
-            return withTimeout(300_000) {
-                withContext(Dispatchers.IO) {
-                    listenHttp.newCall(request).executeCancellable().use { resp ->
-                        if (resp.code == 429 || resp.code == 503) {
-                            throw IllegalStateException("Gemini مشغول دلوقتي — جرّب تاني بعد شوية.")
+        // (Build 56: لو المفتاح الأول خلّص ليمته أو Gemini مشغول، نفس الفيديو يتجرّب بالمفتاح التاني.)
+        return try {
+            tryKeys(keysFor(apiKey, apiKey2)) { key ->
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$TEXT_MODEL:generateContent?key=$key")
+                    .post(json.toRequestBody("application/json".toMediaType()))
+                    .build()
+                try {
+                    withTimeout(300_000) {
+                        withContext(Dispatchers.IO) {
+                            listenHttp.newCall(request).executeCancellable().use { resp ->
+                                if (resp.code == 429) throw RateLimitException()
+                                if (resp.code == 503) throw ServiceOverloadedException()
+                                if (resp.code == 400) {
+                                    throw IllegalStateException("الفيديو ده مش متاح للاستماع — اتأكد إنه فيديو عام ولينكه صح.")
+                                }
+                                if (!resp.isSuccessful) {
+                                    throwServiceError("خطأ من Gemini", resp.code, okHttpErrorDetail(resp))
+                                }
+                                val bodyString = resp.body?.string()
+                                    ?: throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — جرّب فيديو تاني.")
+                                val text = gson.fromJson(bodyString, GenerateResponse::class.java)
+                                    .candidates?.firstOrNull()?.content?.parts
+                                    ?.mapNotNull { it.text }
+                                    ?.joinToString("")?.trim().orEmpty()
+                                if (text.isBlank()) {
+                                    throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — ممكن يكون محمي أو من غير صوت. جرّب فيديو تاني.")
+                                }
+                                // (Build 54: الاستهلاك — استماع ناجح لفيديو يوتيوب = طلب تفريغ واحد.)
+                                usage.recordGeminiTranscription()
+                                text
+                            }
                         }
-                        if (resp.code == 400) {
-                            throw IllegalStateException("الفيديو ده مش متاح للاستماع — اتأكد إنه فيديو عام ولينكه صح.")
-                        }
-                        if (!resp.isSuccessful) {
-                            throwServiceError("خطأ من Gemini", resp.code, okHttpErrorDetail(resp))
-                        }
-                        val bodyString = resp.body?.string()
-                            ?: throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — جرّب فيديو تاني.")
-                        val text = gson.fromJson(bodyString, GenerateResponse::class.java)
-                            .candidates?.firstOrNull()?.content?.parts
-                            ?.mapNotNull { it.text }
-                            ?.joinToString("")?.trim().orEmpty()
-                        if (text.isBlank()) {
-                            throw IllegalStateException("Gemini مقدرش يفرّغ الفيديو ده — ممكن يكون محمي أو من غير صوت. جرّب فيديو تاني.")
-                        }
-                        // (Build 54: الاستهلاك — استماع ناجح لفيديو يوتيوب = طلب تفريغ واحد.)
-                        usage.recordGeminiTranscription()
-                        text
                     }
+                } catch (e: TimeoutCancellationException) {
+                    throw IllegalStateException("الفيديو طويل وGemini لسه بيسمعه — جرّب فيديو أقصر أو جرّب تاني بعد شوية.")
                 }
             }
-        } catch (e: TimeoutCancellationException) {
-            throw IllegalStateException("الفيديو طويل وGemini لسه بيسمعه — جرّب فيديو أقصر أو جرّب تاني بعد شوية.")
+        } catch (e: RateLimitException) {
+            throw IllegalStateException("Gemini مشغول دلوقتي — جرّب تاني بعد شوية.")
         }
     }
 
@@ -823,7 +896,15 @@ class GeminiRepository(private val context: Context) {
         // (Build 52: الاستكمال — حالة توليد سابق وقف في النص؛ لو موجودة، نكمّل من مكان ما وقفنا.)
         resumeState: SpeechPartial? = null,
         // (Build 53: حجم مقطع الصوت — من الإعدادات، الافتراضي 2500 حرف.)
-        ttsChunkChars: Int = MAX_TTS_CHARS
+        ttsChunkChars: Int = MAX_TTS_CHARS,
+        // (Build 56: المفتاح التاني لكل مزود — بيتجرّب لو الأول خلّص ليمته.
+        // ومفاتيح Groq وOpenRouter لكتابة حوار البودكاست لما Gemini يفشل.)
+        apiKey2: String = "",
+        elevenLabsApiKey2: String = "",
+        cartesiaApiKey2: String = "",
+        groqApiKey: String = "",
+        groqApiKey2: String = "",
+        openRouterApiKey: String = ""
     ): Result<File> {
         // في الوضع التلقائي: المزوّد اللي نجح آخر مرة يتجرّب الأول،
         // وبعده باقي المزوّدين بالترتيب الافتراضي. الاختيار اليدوي يفضل له الأولوية.
@@ -837,11 +918,11 @@ class GeminiRepository(private val context: Context) {
             listOf("gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
         ) { provider ->
             when (provider) {
-                "gemini" -> apiKey.isNotBlank()
+                "gemini" -> apiKey.isNotBlank() || apiKey2.isNotBlank()
                 "edge" -> true
                 "azure" -> azureApiKey.isNotBlank()
-                "elevenlabs" -> elevenLabsApiKey.isNotBlank()
-                "cartesia" -> cartesiaApiKey.isNotBlank()
+                "elevenlabs" -> elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()
+                "cartesia" -> cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()
                 // (Build 52: صوت النظام متاح دائمًا — من غير مفتاح — كبديل أخير.)
                 "system" -> true
                 else -> false
@@ -857,7 +938,7 @@ class GeminiRepository(private val context: Context) {
             return Result.failure(IllegalStateException("مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."))
         }
         if (style == "podcast") {
-            if (apiKey.isBlank()) {
+            if (apiKey.isBlank() && apiKey2.isBlank()) {
                 return Result.failure(
                     IllegalStateException("البودكاست محتاج مفتاح Gemini عشان يحوّل النص لحوار الأول.")
                 )
@@ -867,7 +948,14 @@ class GeminiRepository(private val context: Context) {
                 azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
                 voiceOrder, onProvider, onProgress,
                 voiceName = voiceName, gender = gender, resumeState = resumeState,
-                ttsChunkChars = ttsChunkChars
+                ttsChunkChars = ttsChunkChars,
+                // (Build 56: المفتاح التاني + بدائل كتابة الحوار.)
+                apiKey2 = apiKey2,
+                elevenLabsApiKey2 = elevenLabsApiKey2,
+                cartesiaApiKey2 = cartesiaApiKey2,
+                groqApiKey = groqApiKey,
+                groqApiKey2 = groqApiKey2,
+                openRouterApiKey = openRouterApiKey
             )
         }
         return try {
@@ -904,7 +992,11 @@ class GeminiRepository(private val context: Context) {
                 val bytes = speakChunkWithChain(
                     chunk, voiceName, languageCode, style,
                     apiKey, azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey, gender,
-                    liveOrder.get(), onStatus, onProvider, liveOnProviderSuccess
+                    liveOrder.get(), onStatus, onProvider, liveOnProviderSuccess,
+                    // (Build 56: المفتاح التاني لكل مزود.)
+                    apiKey2 = apiKey2,
+                    elevenLabsApiKey2 = elevenLabsApiKey2,
+                    cartesiaApiKey2 = cartesiaApiKey2
                 )
                 onProgress?.invoke("audio", completed.incrementAndGet(), chunks.size)
                 // (Build 52: الاستكمال — احفظ كل مقطع أول بأول، عشان لو وقفنا
@@ -959,7 +1051,11 @@ class GeminiRepository(private val context: Context) {
         order: List<String>,
         onStatus: (String) -> Unit,
         onProvider: ((String) -> Unit)? = null,
-        onProviderSuccess: ((String) -> Unit)? = null
+        onProviderSuccess: ((String) -> Unit)? = null,
+        // (Build 56: المفتاح التاني لكل مزود.)
+        apiKey2: String = "",
+        elevenLabsApiKey2: String = "",
+        cartesiaApiKey2: String = ""
     ): ByteArray {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -974,8 +1070,9 @@ class GeminiRepository(private val context: Context) {
                         // (Build 53: 4 موديلات Gemini ورا بعض — كل واحد ليه ليمت يومي مستقل.
                         // 429 من موديل بيروح للي بعده فورًا من غير انتظار؛ لو كلهم ردّوا 429
                         // وكان الليمت ليمت دقيقة، بنستنى 65 ثانية ونجرّب أول موديل مرة واحدة.)
-                        tryGeminiModels(onStatus) { model ->
-                            speakChunk(chunk, voiceName, languageCode, style, apiKey, model)
+                        // (Build 56: وبعد موديلات المفتاح الأول، موديلات المفتاح التاني.)
+                        tryGeminiModels(onStatus, keysFor(apiKey, apiKey2)) { model, key ->
+                            speakChunk(chunk, voiceName, languageCode, style, key, model)
                         }
                     }
                     // (Build 53: Edge TTS — صوت سلمى/شاكر من غير مفتاح، بعد موديلات Gemini.)
@@ -986,9 +1083,9 @@ class GeminiRepository(private val context: Context) {
                     }
                     "elevenlabs" -> {
                         val voiceId = if (gender == "male") ELEVENLABS_MALE_VOICE else ELEVENLABS_FEMALE_VOICE
-                        speakChunkWithElevenLabs(chunk, voiceId, elevenLabsApiKey, style)
+                        speakChunkWithElevenLabs(chunk, voiceId, elevenLabsApiKey, style, elevenLabsApiKey2)
                     }
-                    "cartesia" -> speakChunkWithCartesia(chunk, cartesiaApiKey, gender)
+                    "cartesia" -> speakChunkWithCartesia(chunk, cartesiaApiKey, gender, cartesiaApiKey2)
                     "system" -> speakChunkWithSystem(chunk, languageCode)
                     else -> continue
                 }
@@ -1022,7 +1119,14 @@ class GeminiRepository(private val context: Context) {
         gender: String = "female",
         resumeState: SpeechPartial? = null,
         // (Build 53: حجم مقطع الصوت — من الإعدادات.)
-        ttsChunkChars: Int = MAX_TTS_CHARS
+        ttsChunkChars: Int = MAX_TTS_CHARS,
+        // (Build 56: المفتاح التاني + بدائل كتابة الحوار.)
+        apiKey2: String = "",
+        elevenLabsApiKey2: String = "",
+        cartesiaApiKey2: String = "",
+        groqApiKey: String = "",
+        groqApiKey2: String = "",
+        openRouterApiKey: String = ""
     ): Result<File> {
         return try {
             onStatus("بنحوّل النص لحوار بودكاست…")
@@ -1032,16 +1136,13 @@ class GeminiRepository(private val context: Context) {
             val savedScript = resumeState?.podcastScript
             val script = if (!savedScript.isNullOrBlank()) {
                 savedScript
-            } else try {
-                generatePodcastScript(text, languageCode, apiKey)
-            } catch (e: ServiceOverloadedException) {
-                onStatus("Gemini مشغول دلوقتي — هنستنى شوية ونحاول تاني…")
-                delay(65_000)
-                generatePodcastScript(text, languageCode, apiKey)
-            } catch (e: ProviderFailureException) {
-                onStatus("الخدمة حصل فيها خطأ داخلي — هنستنى شوية ونحاول تاني…")
-                delay(65_000)
-                generatePodcastScript(text, languageCode, apiKey)
+            } else {
+                // (Build 56: كتابة الحوار — Gemini الأول، ولو فشل Groq، ولو فشل OpenRouter،
+                // بدل الانتظار 65 ثانية وإعادة المحاولة على Gemini زي قبل كده.)
+                generatePodcastScriptWithFallbacks(
+                    text, languageCode, apiKey, apiKey2,
+                    groqApiKey, groqApiKey2, openRouterApiKey, onStatus
+                )
             }
             val chunks = splitPodcastScript(script, ttsChunkChars)
             if (chunks.isEmpty()) {
@@ -1069,7 +1170,11 @@ class GeminiRepository(private val context: Context) {
                 val bytes = speakPodcastChunkWithChain(
                     chunk, languageCode, apiKey,
                     azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
-                    voiceOrder, onStatus, onProvider
+                    voiceOrder, onStatus, onProvider,
+                    // (Build 56: المفتاح التاني لكل مزود.)
+                    apiKey2 = apiKey2,
+                    elevenLabsApiKey2 = elevenLabsApiKey2,
+                    cartesiaApiKey2 = cartesiaApiKey2
                 )
                 onProgress?.invoke("audio", completed.incrementAndGet(), chunks.size)
                 pcmAcc.write(bytes)
@@ -1118,7 +1223,11 @@ class GeminiRepository(private val context: Context) {
         cartesiaApiKey: String,
         order: List<String>,
         onStatus: (String) -> Unit,
-        onProvider: ((String) -> Unit)? = null
+        onProvider: ((String) -> Unit)? = null,
+        // (Build 56: المفتاح التاني لكل مزود.)
+        apiKey2: String = "",
+        elevenLabsApiKey2: String = "",
+        cartesiaApiKey2: String = ""
     ): ByteArray {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -1131,16 +1240,17 @@ class GeminiRepository(private val context: Context) {
                 return when (provider) {
                     "gemini" -> {
                         // (Build 53: نفس الـ 4 موديلات زي الصوت العادي — شوف التعليق هناك.)
-                        tryGeminiModels(onStatus) { model ->
-                            speakPodcastChunk(chunk, languageCode, apiKey, model)
+                        // (Build 56: وبعد موديلات المفتاح الأول، موديلات المفتاح التاني.)
+                        tryGeminiModels(onStatus, keysFor(apiKey, apiKey2)) { model, key ->
+                            speakPodcastChunk(chunk, languageCode, key, model)
                         }
                     }
                     // (Build 53: Edge TTS للبودكاست — كل سطر بصوت Edge المناسب لدوره
                     // (المقدّم سلمى، الضيف شاكر)، زي Azure بالظبط.)
                     "edge" -> speakPodcastChunkWithEdge(chunk)
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
-                    "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey)
-                    "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey)
+                    "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey, elevenLabsApiKey2)
+                    "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey, cartesiaApiKey2)
                     "system" -> speakChunkWithSystem(chunk, languageCode)
                     else -> continue
                 }
@@ -1153,15 +1263,124 @@ class GeminiRepository(private val context: Context) {
         throw lastFailure ?: IllegalStateException("مفيش مزود صوت متاح.")
     }
 
-    private suspend fun generatePodcastScript(text: String, languageCode: String, apiKey: String): String {
+    /** تعليمات كتابة حوار البودكاست — بتتبعت كـ system prompt لخدمة الشات
+     *  (Groq/OpenRouter)، وبتتضمّن في طلب Gemini مع النص. (Build 56) */
+    private fun podcastScriptSystemPrompt(languageCode: String): String {
         val dialect = if (languageCode == "ar-EG") "باللهجة المصرية" else "باللغة العربية الفصحى"
-        val prompt = "حوّل النص التالي إلى حوار بودكاست طبيعي $dialect بين مقدّم وضيف خبير.\n" +
+        return "حوّل النص التالي إلى حوار بودكاست طبيعي $dialect بين مقدّم وضيف خبير.\n" +
             "قواعد:\n" +
             "- كل سطر يبدأ بـ \"Speaker1:\" للمقدّم أو \"Speaker2:\" للضيف، ولا تكتب أي سطر آخر.\n" +
             "- المقدّم يسأل أسئلة قصيرة، والضيف يشرح ببساطة ووضوح.\n" +
             "- غطِّ أهم المعلومات اللي في النص، من غير ما تضيف معلومات من برّه النص.\n" +
-            "- الحوار مختصر، لا يزيد عن 2000 كلمة.\n\n" +
-            "النص:\n$text"
+            "- الحوار مختصر، لا يزيد عن 2000 كلمة."
+    }
+
+    /** كتابة حوار البودكاست — Gemini الأول (المفتاح الأول وبعدين التاني)،
+     *  ولو فشل Groq (شات لاما — نفس مفتاح التفريغ)، ولو فشل OpenRouter
+     *  (موديل مجاني — لو محفوظ مفتاحه). لو التلاتة فشلوا، بنرمي خطأ Gemini
+     *  الأصلي عشان الرسالة اللي بتظهر للمستخدم متتغيرش. (Build 56) */
+    private suspend fun generatePodcastScriptWithFallbacks(
+        text: String,
+        languageCode: String,
+        apiKey: String,
+        apiKey2: String,
+        groqApiKey: String,
+        groqApiKey2: String,
+        openRouterApiKey: String,
+        onStatus: (String) -> Unit
+    ): String {
+        val systemPrompt = podcastScriptSystemPrompt(languageCode)
+        var geminiFailure: Exception? = null
+        // 1) Gemini — المفتاح الأول وبعدين التاني.
+        try {
+            return tryKeys(keysFor(apiKey, apiKey2)) { key ->
+                generatePodcastScript(text, languageCode, key)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            geminiFailure = e
+        }
+        // 2) Groq — شات لاما بنفس مفتاح التفريغ (مش محتاج تسجيل جديد).
+        if (groqApiKey.isNotBlank() || groqApiKey2.isNotBlank()) {
+            onStatus("Gemini مقدرش يكتب الحوار — بنجرّب Groq…")
+            try {
+                return tryKeys(keysFor(groqApiKey, groqApiKey2)) { key ->
+                    chatComplete(GROQ_CHAT_URL, GROQ_CHAT_MODEL, key, systemPrompt, text)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // نكمّل لـ OpenRouter.
+            }
+        }
+        // 3) OpenRouter — موديل مجاني (لو فيه مفتاح محفوظ).
+        if (openRouterApiKey.isNotBlank()) {
+            onStatus("Groq مقدرش يكتب الحوار — بنجرّب OpenRouter…")
+            try {
+                val script = chatComplete(
+                    OPENROUTER_CHAT_URL, OPENROUTER_CHAT_MODEL,
+                    openRouterApiKey.trim(), systemPrompt, text
+                )
+                usage.recordOpenRouterScriptRequest()
+                return script
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // مفيش بديل تاني — نرمي خطأ Gemini الأصلي.
+            }
+        }
+        throw geminiFailure ?: IllegalStateException("مقدرناش نحوّل النص لحوار")
+    }
+
+    /** طلب شات واحد لمزوّد شات (Groq أو OpenRouter) — نفس الرسائل والنمط
+     *  (OpenAI-compatible): system = تعليمات الحوار، user = النص الأصلي.
+     *  404/410 على الموديل (قائمة الموديلات المجانية بتتغير) فشل عادي مش انهيار. (Build 56) */
+    private suspend fun chatComplete(
+        url: String,
+        model: String,
+        key: String,
+        systemPrompt: String,
+        userText: String
+    ): String {
+        val json = gson.toJson(
+            mapOf(
+                "model" to model,
+                "messages" to listOf(
+                    mapOf("role" to "system", "content" to systemPrompt),
+                    mapOf("role" to "user", "content" to userText)
+                ),
+                "temperature" to 0.3
+            )
+        )
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer $key")
+            .post(json.toRequestBody("application/json".toMediaType()))
+            .build()
+        return withTimeout(90_000) {
+            withContext(Dispatchers.IO) {
+                http.newCall(request).executeCancellable().use { resp ->
+                    if (resp.code == 429) throw RateLimitException()
+                    if (resp.code == 503) throw ServiceOverloadedException()
+                    // (Build 56: 410 يعني الموديل اتشال من القائمة المجانية — فشل عادي مش انهيار.)
+                    if (resp.code == 410) throw ProviderFailureException("الموديل اتشال من القائمة المجانية")
+                    if (!resp.isSuccessful) {
+                        throwServiceError("خطأ من خدمة الشات", resp.code, okHttpErrorDetail(resp))
+                    }
+                    val bodyString = resp.body?.string().orEmpty()
+                    val content = JSONObject(bodyString)
+                        .optJSONArray("choices")?.optJSONObject(0)
+                        ?.optJSONObject("message")?.optString("content").orEmpty().trim()
+                    if (content.isBlank()) throw IllegalStateException("خدمة الشات رجّعت رد فاضي")
+                    content
+                }
+            }
+        }
+    }
+
+    private suspend fun generatePodcastScript(text: String, languageCode: String, apiKey: String): String {
+        val prompt = podcastScriptSystemPrompt(languageCode) + "\n\nالنص:\n$text"
         val body = GenerateRequest(
             contents = listOf(Content(parts = listOf(Part(text = prompt))))
         )
@@ -1209,35 +1428,40 @@ class GeminiRepository(private val context: Context) {
     /** يجرّب موديلات Gemini للنطق واحد ورا التاني (كل موديل ليه ليمت يومي مستقل):
      *  429 من موديل → الموديل اللي بعده فورًا من غير انتظار. لو كل الموديلات ردّت 429
      *  وكان الليمت ليمت دقيقة (مش ليمت يوم)، نستنى 65 ثانية ونجرّب أول موديل مرة واحدة.
-     *  404 من موديل (اتقفل — زي 2.5 و3.1 بعد 18 ديسمبر 2026) بيتخطّى للموديل اللي بعده. */
+     *  404 من موديل (اتقفل — زي 2.5 و3.1 بعد 18 ديسمبر 2026) بيتخطّى للموديل اللي بعده.
+     *  (Build 56: بعد موديلات المفتاح الأول، موديلات المفتاح التاني بنفس الترتيب؛
+     *  والاستهلاك بيتعدّ على المفتاح اللي نجح فعلاً.) */
     private suspend fun tryGeminiModels(
         onStatus: (String) -> Unit,
-        generate: suspend (String) -> ByteArray
+        keys: List<String>,
+        generate: suspend (String, String) -> ByteArray
     ): ByteArray {
         var lastFailure: Exception? = null
         var sawPerMinute429 = false
-        for (model in GEMINI_TTS_MODELS) {
-            try {
-                // (Build 54: الاستهلاك — عدّ الموديل اللي نجح فعلاً، مش اللي جرّبناه وفشل.)
-                val bytes = generate(model)
-                usage.recordGeminiTts(model)
-                return bytes
-            } catch (e: GeminiQuotaException) {
-                if (!e.perDay) sawPerMinute429 = true
-                lastFailure = e
-            } catch (e: RateLimitException) {
-                sawPerMinute429 = true
-                lastFailure = e
-            } catch (e: ProviderFailureException) {
-                lastFailure = e
+        for ((keyIndex, key) in keys.withIndex()) {
+            for (model in GEMINI_TTS_MODELS) {
+                try {
+                    // (Build 54: الاستهلاك — عدّ الموديل اللي نجح فعلاً، مش اللي جرّبناه وفشل.)
+                    val bytes = generate(model, key)
+                    usage.recordGeminiTts(model, keyIndex + 1)
+                    return bytes
+                } catch (e: GeminiQuotaException) {
+                    if (!e.perDay) sawPerMinute429 = true
+                    lastFailure = e
+                } catch (e: RateLimitException) {
+                    sawPerMinute429 = true
+                    lastFailure = e
+                } catch (e: ProviderFailureException) {
+                    lastFailure = e
+                }
             }
         }
         if (sawPerMinute429) {
             onStatus("الليمت في الدقيقة خلص — بنستنى شوية…")
             delay(65_000)
             // (Build 54: الاستهلاك — إعادة المحاولة دي طلب حقيقي تاني على نفس الموديل.)
-            val bytes = generate(TTS_MODEL)
-            usage.recordGeminiTts(TTS_MODEL)
+            val bytes = generate(TTS_MODEL, keys.first())
+            usage.recordGeminiTts(TTS_MODEL, 1)
             return bytes
         }
         throw lastFailure ?: ProviderFailureException("Gemini مش شغال")
@@ -1636,7 +1860,8 @@ class GeminiRepository(private val context: Context) {
         chunk: String,
         voiceId: String,
         elevenLabsKey: String,
-        style: String = ""
+        style: String = "",
+        elevenLabsKey2: String = ""
     ): ByteArray {
         // أسلوب السرد القصصي في ElevenLabs: ثبات أقل = تعبير وتنويع أكتر في النبرة.
         val stability = if (style == "story") 0.3 else 0.5
@@ -1647,16 +1872,18 @@ class GeminiRepository(private val context: Context) {
                 "voice_settings" to mapOf("stability" to stability, "similarity_boost" to 0.75)
             )
         )
-        val request = Request.Builder()
-            .url("$ELEVENLABS_TTS_URL/$voiceId?output_format=pcm_24000")
-            .addHeader("xi-api-key", elevenLabsKey)
-            .post(json.toRequestBody("application/json".toMediaType()))
-            .build()
-        // لو ElevenLabs علّق من غير رد، بعد 40 ثانية بنبدّل للبديل بدل ما نستنى 120 ثانية.
-        try {
-            return withTimeout(40_000) {
-                withContext(Dispatchers.IO) {
-                    http.newCall(request).executeCancellable().use { resp ->
+        // (Build 56: لو المفتاح الأول خلّص رصيده، نفس المقطع يتجرّب بالمفتاح التاني.)
+        return tryKeys(keysFor(elevenLabsKey, elevenLabsKey2)) { key ->
+            val request = Request.Builder()
+                .url("$ELEVENLABS_TTS_URL/$voiceId?output_format=pcm_24000")
+                .addHeader("xi-api-key", key)
+                .post(json.toRequestBody("application/json".toMediaType()))
+                .build()
+            // لو ElevenLabs علّق من غير رد، بعد 40 ثانية بنبدّل للبديل بدل ما نستنى 120 ثانية.
+            try {
+                withTimeout(40_000) {
+                    withContext(Dispatchers.IO) {
+                        http.newCall(request).executeCancellable().use { resp ->
                         if (resp.code == 429) throw RateLimitException()
                         if (resp.code == 503) throw ServiceOverloadedException()
                         if (resp.code == 401 || resp.code == 403) {
@@ -1683,15 +1910,16 @@ class GeminiRepository(private val context: Context) {
                         val bytes = resp.body?.bytes() ?: throw IllegalStateException("ElevenLabs رجّع صوت فاضي")
                         if (bytes.isEmpty()) throw IllegalStateException("ElevenLabs رجّع صوت فاضي")
                         bytes
+                        }
                     }
                 }
+            } catch (e: TimeoutCancellationException) {
+                throw ProviderFailureException("ElevenLabs مردّش خلال 40 ثانية — بنكمّل مع البديل…")
             }
-        } catch (e: TimeoutCancellationException) {
-            throw ProviderFailureException("ElevenLabs مردّش خلال 40 ثانية — بنكمّل مع البديل…")
         }
     }
 
-    private suspend fun speakPodcastChunkWithElevenLabs(chunk: String, elevenLabsKey: String): ByteArray {
+    private suspend fun speakPodcastChunkWithElevenLabs(chunk: String, elevenLabsKey: String, elevenLabsKey2: String = ""): ByteArray {
         val out = ByteArrayOutputStream()
         for (line in chunk.lines()) {
             val trimmed = line.trim()
@@ -1702,12 +1930,12 @@ class GeminiRepository(private val context: Context) {
                 else -> continue
             }
             if (spoken.isBlank()) continue
-            out.write(speakChunkWithElevenLabs(spoken, voiceId, elevenLabsKey))
+            out.write(speakChunkWithElevenLabs(spoken, voiceId, elevenLabsKey, "", elevenLabsKey2))
         }
         return out.toByteArray()
     }
 
-    private suspend fun speakChunkWithCartesia(chunk: String, cartesiaKey: String, gender: String = "female"): ByteArray {
+    private suspend fun speakChunkWithCartesia(chunk: String, cartesiaKey: String, gender: String = "female", cartesiaKey2: String = ""): ByteArray {
         val json = gson.toJson(
             mapOf(
                 "model_id" to CARTESIA_TTS_MODEL,
@@ -1721,44 +1949,47 @@ class GeminiRepository(private val context: Context) {
                 "language" to "ar"
             )
         )
-        val request = Request.Builder()
-            .url(CARTESIA_TTS_URL)
-            .addHeader("X-API-Key", cartesiaKey)
-            .addHeader("Cartesia-Version", "2024-06-10")
-            .post(json.toRequestBody("application/json".toMediaType()))
-            .build()
-        // لو Cartesia علّق من غير رد، بعد 40 ثانية بنبدّل للبديل بدل ما نستنى 120 ثانية.
-        try {
-            return withTimeout(40_000) {
-                withContext(Dispatchers.IO) {
-                    http.newCall(request).executeCancellable().use { resp ->
-                        if (resp.code == 429) throw RateLimitException()
-                        if (resp.code == 503) throw ServiceOverloadedException()
-                        if (resp.code == 401 || resp.code == 403) {
-                            throw IllegalStateException("مفتاح Cartesia مش شغال — اتأكد من نسخه صح من الإعدادات.")
+        // (Build 56: لو المفتاح الأول خلّص رصيده، نفس المقطع يتجرّب بالمفتاح التاني.)
+        return tryKeys(keysFor(cartesiaKey, cartesiaKey2)) { key ->
+            val request = Request.Builder()
+                .url(CARTESIA_TTS_URL)
+                .addHeader("X-API-Key", key)
+                .addHeader("Cartesia-Version", "2024-06-10")
+                .post(json.toRequestBody("application/json".toMediaType()))
+                .build()
+            // لو Cartesia علّق من غير رد، بعد 40 ثانية بنبدّل للبديل بدل ما نستنى 120 ثانية.
+            try {
+                withTimeout(40_000) {
+                    withContext(Dispatchers.IO) {
+                        http.newCall(request).executeCancellable().use { resp ->
+                            if (resp.code == 429) throw RateLimitException()
+                            if (resp.code == 503) throw ServiceOverloadedException()
+                            if (resp.code == 401 || resp.code == 403) {
+                                throw IllegalStateException("مفتاح Cartesia مش شغال — اتأكد من نسخه صح من الإعدادات.")
+                            }
+                            if (resp.code == 402) {
+                                throw CreditExhaustedException("رصيد Cartesia المجاني خلص — بييجي ٢٠ ألف نقطة جديدة كل شهر.")
+                            }
+                            if (!resp.isSuccessful) {
+                                throwServiceError("خطأ من Cartesia", resp.code, okHttpErrorDetail(resp))
+                            }
+                            val bytes = resp.body?.bytes() ?: throw IllegalStateException("Cartesia رجّع صوت فاضي")
+                            if (bytes.isEmpty()) throw IllegalStateException("Cartesia رجّع صوت فاضي")
+                            // (Build 54: الاستهلاك — الحروف اللي اتبعتت فعلاً لـ Cartesia
+                            // (الليمت 20 ألف حرف/شهر). البودكاست بينده الدالة دي لكل سطر لوحده،
+                            // فكل سطر بيتعدّ بحروفه بالظبط.)
+                            usage.recordCartesiaChars(chunk.length)
+                            bytes
                         }
-                        if (resp.code == 402) {
-                            throw CreditExhaustedException("رصيد Cartesia المجاني خلص — بييجي ٢٠ ألف نقطة جديدة كل شهر.")
-                        }
-                        if (!resp.isSuccessful) {
-                            throwServiceError("خطأ من Cartesia", resp.code, okHttpErrorDetail(resp))
-                        }
-                        val bytes = resp.body?.bytes() ?: throw IllegalStateException("Cartesia رجّع صوت فاضي")
-                        if (bytes.isEmpty()) throw IllegalStateException("Cartesia رجّع صوت فاضي")
-                        // (Build 54: الاستهلاك — الحروف اللي اتبعتت فعلاً لـ Cartesia
-                        // (الليمت 20 ألف حرف/شهر). البودكاست بينده الدالة دي لكل سطر لوحده،
-                        // فكل سطر بيتعدّ بحروفه بالظبط.)
-                        usage.recordCartesiaChars(chunk.length)
-                        bytes
                     }
                 }
+            } catch (e: TimeoutCancellationException) {
+                throw ProviderFailureException("Cartesia مردّش خلال 40 ثانية — بنكمّل مع البديل…")
             }
-        } catch (e: TimeoutCancellationException) {
-            throw ProviderFailureException("Cartesia مردّش خلال 40 ثانية — بنكمّل مع البديل…")
         }
     }
 
-    private suspend fun speakPodcastChunkWithCartesia(chunk: String, cartesiaKey: String): ByteArray {
+    private suspend fun speakPodcastChunkWithCartesia(chunk: String, cartesiaKey: String, cartesiaKey2: String = ""): ByteArray {
         val out = ByteArrayOutputStream()
         for (line in chunk.lines()) {
             val trimmed = line.trim()
@@ -1769,7 +2000,7 @@ class GeminiRepository(private val context: Context) {
                 else -> continue
             }
             if (spoken.isBlank()) continue
-            out.write(speakChunkWithCartesia(spoken, cartesiaKey))
+            out.write(speakChunkWithCartesia(spoken, cartesiaKey, "female", cartesiaKey2))
         }
         return out.toByteArray()
     }

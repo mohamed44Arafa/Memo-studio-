@@ -86,10 +86,13 @@ class UsageStore(context: Context) {
         prefs.edit().putLong(key, prefs.getLong(key, 0L) + delta).apply()
     }
 
-    /** مقطع صوت نجح من موديل Gemini معيّن — يتعدّ مرة واحدة بس لكل طلب ناجح. */
-    fun recordGeminiTts(model: String) = addInt("gemini_tts_${model}_${dayKey()}", 1)
-    fun geminiTtsCount(model: String): Int =
-        prefs.getInt("gemini_tts_${model}_${dayKey()}", 0)
+    /** مقطع صوت نجح من موديل Gemini معيّن — يتعدّ مرة واحدة بس لكل طلب ناجح.
+     *  (Build 56: العدّ لكل مفتاح لوحده — الليمت 10/يوم لكل موديل ولكل مفتاح.
+     *  المفتاح 1 بيستخدم نفس مفتاح التخزين القديم عشان عدّ النهاردة ميضيعش.) */
+    fun recordGeminiTts(model: String, keyIndex: Int = 1) =
+        addInt("gemini_tts_${if (keyIndex == 2) "k2_" else ""}${model}_${dayKey()}", 1)
+    fun geminiTtsCount(model: String, keyIndex: Int = 1): Int =
+        prefs.getInt("gemini_tts_${if (keyIndex == 2) "k2_" else ""}${model}_${dayKey()}", 0)
 
     /** تفريغ نجح بـ Gemini (طلب واحد، حتى لو كان إعادة محاولة — دي طلبات حقيقية على الليمت). */
     fun recordGeminiTranscription() = addInt("gemini_transcribe_${dayKey()}", 1)
@@ -114,6 +117,11 @@ class UsageStore(context: Context) {
     }
     fun cartesiaCharsThisMonth(): Int =
         prefs.getInt("cartesia_chars_${monthKey()}", 0)
+
+    /** حوار بودكاست اتكتب بـ OpenRouter (بديل تالت لما Gemini وGroq يفشلوا) — بنعدّ الطلبات (الليمت 50/يوم للموديلات المجانية). (Build 56) */
+    fun recordOpenRouterScriptRequest() = addInt("openrouter_script_${dayKey()}", 1)
+    fun openRouterScriptRequestsToday(): Int =
+        prefs.getInt("openrouter_script_${dayKey()}", 0)
 
     /** تصفير كل العدّادات (يدوي بس — لما ميمو يغيّر مفتاح ويحب يبدأ العدّ من صفر). */
     fun resetAll() {

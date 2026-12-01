@@ -34,6 +34,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("api_key", "") ?: ""
         set(value) = prefs.edit().putString("api_key", value).apply()
 
+    /** مفتاح Gemini التاني (اختياري — من حساب تاني؛ بيتجرّب لو الأول خلّص ليمته). (Build 56) */
+    var apiKey2: String
+        get() = prefs.getString("api_key_2", "") ?: ""
+        set(value) = prefs.edit().putString("api_key_2", value).apply()
+
     /** "female" أو "male" */
     var gender: String
         get() = prefs.getString("gender", "female") ?: "female"
@@ -54,6 +59,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("groq_api_key", "") ?: ""
         set(value) = prefs.edit().putString("groq_api_key", value).apply()
 
+    /** مفتاح Groq التاني (اختياري — من حساب تاني). (Build 56) */
+    var groqApiKey2: String
+        get() = prefs.getString("groq_api_key_2", "") ?: ""
+        set(value) = prefs.edit().putString("groq_api_key_2", value).apply()
+
     /** مفتاح Azure Speech (احتياطي للصوت) */
     var azureApiKey: String
         get() = prefs.getString("azure_api_key", "") ?: ""
@@ -69,15 +79,35 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("deepgram_api_key", "") ?: ""
         set(value) = prefs.edit().putString("deepgram_api_key", value).apply()
 
+    /** مفتاح Deepgram التاني (اختياري — من حساب تاني). (Build 56) */
+    var deepgramApiKey2: String
+        get() = prefs.getString("deepgram_api_key_2", "") ?: ""
+        set(value) = prefs.edit().putString("deepgram_api_key_2", value).apply()
+
     /** مفتاح ElevenLabs (احتياطي ثاني للصوت) */
     var elevenLabsApiKey: String
         get() = prefs.getString("elevenlabs_api_key", "") ?: ""
         set(value) = prefs.edit().putString("elevenlabs_api_key", value).apply()
 
+    /** مفتاح ElevenLabs التاني (اختياري — من حساب تاني). (Build 56) */
+    var elevenLabsApiKey2: String
+        get() = prefs.getString("elevenlabs_api_key_2", "") ?: ""
+        set(value) = prefs.edit().putString("elevenlabs_api_key_2", value).apply()
+
     /** مفتاح Cartesia (احتياطي ثالث للصوت) */
     var cartesiaApiKey: String
         get() = prefs.getString("cartesia_api_key", "") ?: ""
         set(value) = prefs.edit().putString("cartesia_api_key", value).apply()
+
+    /** مفتاح Cartesia التاني (اختياري — من حساب تاني). (Build 56) */
+    var cartesiaApiKey2: String
+        get() = prefs.getString("cartesia_api_key_2", "") ?: ""
+        set(value) = prefs.edit().putString("cartesia_api_key_2", value).apply()
+
+    /** مفتاح OpenRouter (بديل تالت لكتابة حوار البودكاست — موديلات مجانية). (Build 56) */
+    var openRouterApiKey: String
+        get() = prefs.getString("openrouter_api_key", "") ?: ""
+        set(value) = prefs.edit().putString("openrouter_api_key", value).apply()
 
     /** مفتاح OCR.space (قارئ احتياطي لصور الـ PDF — مجاني، ٢٥ ألف قراءة في الشهر) */
     var ocrSpaceApiKey: String

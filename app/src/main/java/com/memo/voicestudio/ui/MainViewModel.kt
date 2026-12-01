@@ -55,6 +55,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var groqApiKey by mutableStateOf(settings.groqApiKey)
         private set
+    /** (Build 56: المفتاح التاني لكل مزود — من حساب تاني، اختياري.) */
+    var apiKey2 by mutableStateOf(settings.apiKey2)
+        private set
+    var groqApiKey2 by mutableStateOf(settings.groqApiKey2)
+        private set
+    var deepgramApiKey2 by mutableStateOf(settings.deepgramApiKey2)
+        private set
+    var elevenLabsApiKey2 by mutableStateOf(settings.elevenLabsApiKey2)
+        private set
+    var cartesiaApiKey2 by mutableStateOf(settings.cartesiaApiKey2)
+        private set
+    var openRouterApiKey by mutableStateOf(settings.openRouterApiKey)
+        private set
     var azureApiKey by mutableStateOf(settings.azureApiKey)
         private set
     var azureRegion by mutableStateOf(settings.azureRegion)
@@ -81,6 +94,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var keyTest by mutableStateOf<String?>(null)
         private set
     var isTestingKey by mutableStateOf(false)
+        private set
+    /** (Build 56: نتيجة اختبار المفتاح التاني لكل مزود + OpenRouter.) */
+    var key2Test by mutableStateOf<String?>(null)
+        private set
+    var isTestingKey2 by mutableStateOf(false)
+        private set
+    var groqKey2Test by mutableStateOf<String?>(null)
+        private set
+    var isTestingGroqKey2 by mutableStateOf(false)
+        private set
+    var deepgramKey2Test by mutableStateOf<String?>(null)
+        private set
+    var isTestingDeepgramKey2 by mutableStateOf(false)
+        private set
+    var elevenLabsKey2Test by mutableStateOf<String?>(null)
+        private set
+    var isTestingElevenLabsKey2 by mutableStateOf(false)
+        private set
+    var cartesiaKey2Test by mutableStateOf<String?>(null)
+        private set
+    var isTestingCartesiaKey2 by mutableStateOf(false)
+        private set
+    var openRouterKeyTest by mutableStateOf<String?>(null)
+        private set
+    var isTestingOpenRouterKey by mutableStateOf(false)
         private set
     var groqKeyTest by mutableStateOf<String?>(null)
         private set
@@ -110,6 +148,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveApiKey(value: String) {
         apiKey = value.trim()
         settings.apiKey = apiKey
+    }
+
+    /** (Build 56: حفظ المفتاح التاني لكل مزود + OpenRouter — من غير ما يمسّ المفتاح الأول.) */
+    fun saveApiKey2(value: String) {
+        apiKey2 = value.trim()
+        settings.apiKey2 = apiKey2
+    }
+
+    fun saveGroqApiKey2(value: String) {
+        groqApiKey2 = value
+        settings.groqApiKey2 = value
+    }
+
+    fun saveDeepgramApiKey2(value: String) {
+        deepgramApiKey2 = value
+        settings.deepgramApiKey2 = value
+    }
+
+    fun saveElevenLabsApiKey2(value: String) {
+        elevenLabsApiKey2 = value
+        settings.elevenLabsApiKey2 = value
+    }
+
+    fun saveCartesiaApiKey2(value: String) {
+        cartesiaApiKey2 = value
+        settings.cartesiaApiKey2 = value
+    }
+
+    fun saveOpenRouterApiKey(value: String) {
+        openRouterApiKey = value
+        settings.openRouterApiKey = value
     }
 
     fun saveGroqApiKey(value: String) {
@@ -164,19 +233,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** المزود الفعّال للتفريغ: لو المختار مفتاحه اتمسح، يرجع تلقائي. */
     fun effectiveTranscriptionProvider(): String = when (transcriptionProvider) {
-        "gemini" -> if (apiKey.isNotBlank()) "gemini" else "auto"
-        "groq" -> if (groqApiKey.isNotBlank()) "groq" else "auto"
-        "deepgram" -> if (deepgramApiKey.isNotBlank()) "deepgram" else "auto"
+        "gemini" -> if (apiKey.isNotBlank() || apiKey2.isNotBlank()) "gemini" else "auto"
+        "groq" -> if (groqApiKey.isNotBlank() || groqApiKey2.isNotBlank()) "groq" else "auto"
+        "deepgram" -> if (deepgramApiKey.isNotBlank() || deepgramApiKey2.isNotBlank()) "deepgram" else "auto"
         else -> "auto"
     }
 
     /** المزود الفعّال للصوت: لو المختار مفتاحه اتمسح، يرجع تلقائي. */
     fun effectiveVoiceProvider(): String = when (voiceProvider) {
-        "gemini" -> if (apiKey.isNotBlank()) "gemini" else "auto"
+        "gemini" -> if (apiKey.isNotBlank() || apiKey2.isNotBlank()) "gemini" else "auto"
         "edge" -> "edge"
         "azure" -> if (azureApiKey.isNotBlank()) "azure" else "auto"
-        "elevenlabs" -> if (elevenLabsApiKey.isNotBlank()) "elevenlabs" else "auto"
-        "cartesia" -> if (cartesiaApiKey.isNotBlank()) "cartesia" else "auto"
+        "elevenlabs" -> if (elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()) "elevenlabs" else "auto"
+        "cartesia" -> if (cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()) "cartesia" else "auto"
         // (Build 52: صوت النظام متاح دائمًا — من غير مفتاح.)
         "system" -> "system"
         else -> "auto"
@@ -366,6 +435,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onFailure = { "المفتاح مش شغال: ${it.message ?: "خطأ غير معروف"}" }
             )
             isTestingOcrSpaceKey = false
+        }
+    }
+
+    // ---------- اختبار المفتاح التاني + OpenRouter (Build 56) ----------
+    fun testKey2() {
+        viewModelScope.launch {
+            isTestingKey2 = true
+            key2Test = null
+            val ok = withContext(Dispatchers.IO) { repo.testKey(apiKey2.trim()) }
+            key2Test = if (ok) "المفتاح شغال ✔" else "المفتاح مش شغال — اتأكد من نسخه صح وحاول تاني"
+            isTestingKey2 = false
+        }
+    }
+
+    fun testGroqKey2() {
+        viewModelScope.launch {
+            isTestingGroqKey2 = true
+            groqKey2Test = null
+            val result = withContext(Dispatchers.IO) { repo.testGroqKey(groqApiKey2.trim()) }
+            groqKey2Test = result.fold(
+                onSuccess = { "المفتاح شغال ✔" },
+                onFailure = { "المفتاح مش شغال: ${it.message ?: "خطأ غير معروف"}" }
+            )
+            isTestingGroqKey2 = false
+        }
+    }
+
+    fun testDeepgramKey2() {
+        viewModelScope.launch {
+            isTestingDeepgramKey2 = true
+            deepgramKey2Test = null
+            val result = withContext(Dispatchers.IO) { repo.testDeepgramKey(deepgramApiKey2.trim()) }
+            deepgramKey2Test = result.fold(
+                onSuccess = { "المفتاح شغال ✔" },
+                onFailure = { "المفتاح مش شغال: ${it.message ?: "خطأ غير معروف"}" }
+            )
+            isTestingDeepgramKey2 = false
+        }
+    }
+
+    fun testElevenLabsKey2() {
+        viewModelScope.launch {
+            isTestingElevenLabsKey2 = true
+            elevenLabsKey2Test = null
+            val result = withContext(Dispatchers.IO) { repo.testElevenLabsKey(elevenLabsApiKey2.trim()) }
+            elevenLabsKey2Test = result.fold(
+                onSuccess = { "المفتاح شغال ✔" },
+                onFailure = { "المفتاح مش شغال: ${it.message ?: "خطأ غير معروف"}" }
+            )
+            isTestingElevenLabsKey2 = false
+        }
+    }
+
+    fun testCartesiaKey2() {
+        viewModelScope.launch {
+            isTestingCartesiaKey2 = true
+            cartesiaKey2Test = null
+            val result = withContext(Dispatchers.IO) { repo.testCartesiaKey(cartesiaApiKey2.trim()) }
+            cartesiaKey2Test = result.fold(
+                onSuccess = { "المفتاح شغال ✔" },
+                onFailure = { "المفتاح مش شغال: ${it.message ?: "خطأ غير معروف"}" }
+            )
+            isTestingCartesiaKey2 = false
+        }
+    }
+
+    fun testOpenRouterKey() {
+        viewModelScope.launch {
+            isTestingOpenRouterKey = true
+            openRouterKeyTest = null
+            val result = withContext(Dispatchers.IO) { repo.testOpenRouterKey(openRouterApiKey.trim()) }
+            openRouterKeyTest = result.fold(
+                onSuccess = { "المفتاح شغال ✔" },
+                onFailure = { "المفتاح مش شغال: ${it.message ?: "خطأ غير معروف"}" }
+            )
+            isTestingOpenRouterKey = false
         }
     }
 
@@ -570,12 +715,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     YouTubeCaptions.fetchCaptions(videoId)
                 } catch (e: YouTubeCaptions.NoCaptionsException) {
                     // (Build 49: الفيديو مفيهوش كابشن — Gemini يسمع الفيديو نفسه من اللينك، من غير تحميل ومن غير كابشن.)
-                    if (apiKey.isBlank()) throw e
+                    if (apiKey.isBlank() && apiKey2.isBlank()) throw e
                     withContext(Dispatchers.Main) {
                         transStatus = "الفيديو ده مفيهوش كابشن — هسمعه بـ Gemini…"
                     }
                     fromListening = true
-                    repo.transcribeYouTubeByListening("https://www.youtube.com/watch?v=$videoId", apiKey.trim())
+                    repo.transcribeYouTubeByListening("https://www.youtube.com/watch?v=$videoId", apiKey.trim(), apiKey2.trim())
                 }
                 TranscriptionStore.saveResult(getApplication(), text)
                 withContext(Dispatchers.Main) {

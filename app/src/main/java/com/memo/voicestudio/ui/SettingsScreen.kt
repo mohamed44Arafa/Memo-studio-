@@ -45,6 +45,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
     var elevenLabsInput by remember(viewModel.elevenLabsApiKey) { mutableStateOf(viewModel.elevenLabsApiKey) }
     var cartesiaInput by remember(viewModel.cartesiaApiKey) { mutableStateOf(viewModel.cartesiaApiKey) }
     var ocrSpaceInput by remember(viewModel.ocrSpaceApiKey) { mutableStateOf(viewModel.ocrSpaceApiKey) }
+    // (Build 56: خانات المفتاح التاني + OpenRouter.)
+    var keyInput2 by remember(viewModel.apiKey2) { mutableStateOf(viewModel.apiKey2) }
+    var groqInput2 by remember(viewModel.groqApiKey2) { mutableStateOf(viewModel.groqApiKey2) }
+    var deepgramInput2 by remember(viewModel.deepgramApiKey2) { mutableStateOf(viewModel.deepgramApiKey2) }
+    var elevenLabsInput2 by remember(viewModel.elevenLabsApiKey2) { mutableStateOf(viewModel.elevenLabsApiKey2) }
+    var cartesiaInput2 by remember(viewModel.cartesiaApiKey2) { mutableStateOf(viewModel.cartesiaApiKey2) }
+    var openRouterInput by remember(viewModel.openRouterApiKey) { mutableStateOf(viewModel.openRouterApiKey) }
 
     Column(
         modifier = Modifier
@@ -100,6 +107,24 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Text(viewModel.keyTest ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
 
+        // (Build 56: المفتاح التاني — من حساب Google تاني، اختياري؛
+        // بيتجرّب لو المفتاح الأول خلّص ليمته.)
+        SecondKeySlot(
+            label = "المفتاح الثاني (اختياري)",
+            hint = "الصق المفتاح الثاني هنا",
+            value = keyInput2,
+            onValueChange = { keyInput2 = it },
+            saveText = "حفظ المفتاح الثاني",
+            onSave = { viewModel.saveApiKey2(keyInput2) },
+            testText = "اختبر المفتاح الثاني",
+            onTest = { viewModel.testKey2() },
+            testEnabled = viewModel.apiKey2.isNotBlank(),
+            isTesting = viewModel.isTestingKey2,
+            testResult = viewModel.key2Test
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("مفتاح من حساب Google تاني — بيتجرّب لو المفتاح الأول خلّص ليمته.", fontSize = 14.sp)
+
         Spacer(Modifier.height(24.dp))
         Text("إزاي تجيب مفتاح مجاني؟", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -139,7 +164,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Text("صوت Gemini — النهاردة:", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             for (model in GeminiRepository.GEMINI_TTS_MODELS) {
                 Text(
-                    "• ${UsageStore.ttsModelShortName(model)}: ${usage.geminiTtsCount(model)} / 10 طلبات",
+                    "• ${UsageStore.ttsModelShortName(model)}: المفتاح 1: ${usage.geminiTtsCount(model, 1)} / 10 — المفتاح 2: ${usage.geminiTtsCount(model, 2)} / 10",
                     fontSize = 16.sp
                 )
             }
@@ -147,6 +172,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Text("• تفريغ Gemini: ${usage.geminiTranscriptionCount()} / 25 طلب النهاردة", fontSize = 16.sp)
             Text("• تفريغ Groq: ${usage.groqMinutesToday()} دقيقة من 8 ساعات النهاردة", fontSize = 16.sp)
             Text("• تفريغ Deepgram: ${usage.deepgramRequestsToday()} طلبات — الرصيد 200 دولار", fontSize = 16.sp)
+            // (Build 56: عدّاد كتابة حوار البودكاست بـ OpenRouter.)
+            Text("• كتابة حوار OpenRouter: ${usage.openRouterScriptRequestsToday()} طلبات", fontSize = 16.sp)
             Text("• صوت Cartesia: ${usage.cartesiaCharsThisMonth()} / 20,000 حرف الشهر ده", fontSize = 16.sp)
             val elevenBalance = viewModel.elevenLabsBalance
             Text(
@@ -221,6 +248,19 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Spacer(Modifier.height(12.dp))
             Text(viewModel.groqKeyTest ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
+        SecondKeySlot(
+            label = "المفتاح الثاني (اختياري)",
+            hint = "الصق مفتاح Groq الثاني هنا",
+            value = groqInput2,
+            onValueChange = { groqInput2 = it },
+            saveText = "حفظ المفتاح الثاني",
+            onSave = { viewModel.saveGroqApiKey2(groqInput2) },
+            testText = "اختبر المفتاح الثاني",
+            onTest = { viewModel.testGroqKey2() },
+            testEnabled = viewModel.groqApiKey2.isNotBlank(),
+            isTesting = viewModel.isTestingGroqKey2,
+            testResult = viewModel.groqKey2Test
+        )
         Spacer(Modifier.height(8.dp))
         Text("مجاني ومن غير كارت — من console.groq.com/keys", fontSize = 14.sp)
         Spacer(Modifier.height(20.dp))
@@ -299,6 +339,19 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Spacer(Modifier.height(12.dp))
             Text(viewModel.deepgramKeyTest ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
+        SecondKeySlot(
+            label = "المفتاح الثاني (اختياري)",
+            hint = "الصق مفتاح Deepgram الثاني هنا",
+            value = deepgramInput2,
+            onValueChange = { deepgramInput2 = it },
+            saveText = "حفظ المفتاح الثاني",
+            onSave = { viewModel.saveDeepgramApiKey2(deepgramInput2) },
+            testText = "اختبر المفتاح الثاني",
+            onTest = { viewModel.testDeepgramKey2() },
+            testEnabled = viewModel.deepgramApiKey2.isNotBlank(),
+            isTesting = viewModel.isTestingDeepgramKey2,
+            testResult = viewModel.deepgramKey2Test
+        )
         Spacer(Modifier.height(8.dp))
         Text("من deepgram.com ← Console ← API Keys — رصيد ٢٠٠ دولار مرة واحدة", fontSize = 14.sp)
         Spacer(Modifier.height(20.dp))
@@ -334,6 +387,19 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Spacer(Modifier.height(12.dp))
             Text(viewModel.elevenLabsKeyTest ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
+        SecondKeySlot(
+            label = "المفتاح الثاني (اختياري)",
+            hint = "الصق مفتاح ElevenLabs الثاني هنا",
+            value = elevenLabsInput2,
+            onValueChange = { elevenLabsInput2 = it },
+            saveText = "حفظ المفتاح الثاني",
+            onSave = { viewModel.saveElevenLabsApiKey2(elevenLabsInput2) },
+            testText = "اختبر المفتاح الثاني",
+            onTest = { viewModel.testElevenLabsKey2() },
+            testEnabled = viewModel.elevenLabsApiKey2.isNotBlank(),
+            isTesting = viewModel.isTestingElevenLabsKey2,
+            testResult = viewModel.elevenLabsKey2Test
+        )
         Spacer(Modifier.height(8.dp))
         Text("من elevenlabs.io — مفتاح API — ١٠ آلاف نقطة كل شهر", fontSize = 14.sp)
         Spacer(Modifier.height(20.dp))
@@ -369,8 +435,41 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Spacer(Modifier.height(12.dp))
             Text(viewModel.cartesiaKeyTest ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
+        SecondKeySlot(
+            label = "المفتاح الثاني (اختياري)",
+            hint = "الصق مفتاح Cartesia الثاني هنا",
+            value = cartesiaInput2,
+            onValueChange = { cartesiaInput2 = it },
+            saveText = "حفظ المفتاح الثاني",
+            onSave = { viewModel.saveCartesiaApiKey2(cartesiaInput2) },
+            testText = "اختبر المفتاح الثاني",
+            onTest = { viewModel.testCartesiaKey2() },
+            testEnabled = viewModel.cartesiaApiKey2.isNotBlank(),
+            isTesting = viewModel.isTestingCartesiaKey2,
+            testResult = viewModel.cartesiaKey2Test
+        )
         Spacer(Modifier.height(8.dp))
         Text("من cartesia.ai ← Play ← API key — ٢٠ ألف نقطة كل شهر", fontSize = 14.sp)
+        Spacer(Modifier.height(20.dp))
+        // (Build 56: مفتاح OpenRouter — بديل تالت لكتابة حوار البودكاست لما Gemini وGroq يفشلوا.)
+        Text("مفتاح OpenRouter (لحوار البودكاست)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text("بديل تالت لكتابة حوار البودكاست لما Gemini وGroq يفشلوا — موديلات مجانية (50 طلب في اليوم).", fontSize = 16.sp)
+        SecondKeySlot(
+            label = "مفتاح OpenRouter",
+            hint = "الصق مفتاح OpenRouter هنا",
+            value = openRouterInput,
+            onValueChange = { openRouterInput = it },
+            saveText = "حفظ مفتاح OpenRouter",
+            onSave = { viewModel.saveOpenRouterApiKey(openRouterInput) },
+            testText = "اختبر مفتاح OpenRouter",
+            onTest = { viewModel.testOpenRouterKey() },
+            testEnabled = viewModel.openRouterApiKey.isNotBlank(),
+            isTesting = viewModel.isTestingOpenRouterKey,
+            testResult = viewModel.openRouterKeyTest
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("من openrouter.ai ← حساب مجاني — الموديلات المجانية 50 طلب في اليوم", fontSize = 14.sp)
         Spacer(Modifier.height(20.dp))
         Text("مفتاح OCR.space (قارئ احتياطي لصور الـ PDF)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -584,5 +683,56 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** (Build 56) خانة مفتاح إضافي — حقل + حفظ + اختبار + نتيجة.
+ *  بتتستخدم للمفتاح التاني تحت كل مزود من الخمسة، ولمفتاح OpenRouter. */
+@Composable
+private fun SecondKeySlot(
+    label: String,
+    hint: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    saveText: String,
+    onSave: () -> Unit,
+    testText: String,
+    onTest: () -> Unit,
+    testEnabled: Boolean,
+    isTesting: Boolean,
+    testResult: String?
+) {
+    Spacer(Modifier.height(16.dp))
+    Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(hint) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = onSave,
+        modifier = Modifier.fillMaxWidth().height(52.dp)
+    ) { Text(saveText, fontSize = 16.sp) }
+    Spacer(Modifier.height(12.dp))
+    OutlinedButton(
+        onClick = onTest,
+        enabled = testEnabled && !isTesting,
+        modifier = Modifier.fillMaxWidth().height(52.dp)
+    ) { Text(testText, fontSize = 16.sp) }
+    if (isTesting) {
+        Spacer(Modifier.height(12.dp))
+        CircularProgressIndicator()
+        Spacer(Modifier.height(8.dp))
+        Text("جارٍ الاختبار…", fontSize = 16.sp)
+    }
+    if (testResult != null) {
+        Spacer(Modifier.height(12.dp))
+        Text(testResult, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
 }

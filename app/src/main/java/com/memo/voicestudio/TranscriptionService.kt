@@ -355,7 +355,11 @@ class TranscriptionService : Service() {
                 },
                 onProvider = { p ->
                     TranscriptionStore.update { it.copy(provider = p) }
-                }
+                },
+                // (Build 56: المفتاح التاني لكل مزود.)
+                apiKey2 = settings.apiKey2.trim(),
+                groqApiKey2 = settings.groqApiKey2.trim(),
+                deepgramApiKey2 = settings.deepgramApiKey2.trim()
             )
             result
                 .onSuccess { text ->
@@ -438,7 +442,14 @@ class TranscriptionService : Service() {
                 },
                 resumeState = resumePartial,
                 // (Build 53: حجم المقطع من الإعدادات.)
-                ttsChunkChars = settings.ttsChunkChars
+                ttsChunkChars = settings.ttsChunkChars,
+                // (Build 56: المفتاح التاني لكل مزود + بدائل كتابة حوار البودكاست.)
+                apiKey2 = settings.apiKey2.trim(),
+                elevenLabsApiKey2 = settings.elevenLabsApiKey2.trim(),
+                cartesiaApiKey2 = settings.cartesiaApiKey2.trim(),
+                groqApiKey = settings.groqApiKey.trim(),
+                groqApiKey2 = settings.groqApiKey2.trim(),
+                openRouterApiKey = settings.openRouterApiKey.trim()
             )
             result
                 .onSuccess { wav ->
