@@ -1,5 +1,7 @@
 package com.memo.voicestudio.data
 
+// (Build 59 rerun: إعادة تشغيل بعد فشل التشغيل 59 — خدمة الكاش في GitHub كانت واقعة وقتها.)
+
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonNull
