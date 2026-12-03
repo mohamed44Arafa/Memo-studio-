@@ -50,8 +50,8 @@ class ServiceOverloadedException : RateLimitException()
 /** رصيد المزوّد المجاني خلص — يُعامل مثل تجاوز الحد: التبديل للبديل. */
 class CreditExhaustedException(message: String) : Exception(message)
 
-/** المزوّد رفض الطلب أو حصله خطأ داخلي (400 أو 500 مثلاً) — يستاهل التبديل للمزوّد البديل زي الضغط تمامًا. */
-class ProviderFailureException(message: String) : Exception(message)
+/** المزوّد رفض الطلب أو حصله خطأ داخلي (400 أو 500 مثلاً) — يستاهل التبديل للمزوّد البديل زي الضغط تمامًا. (Build 68: open عشان OfflineTranscriptionFailure يورثه ويشيل التشخيص معاه.) */
+open class ProviderFailureException(message: String) : Exception(message)
 
 /** 429 من Gemini مع نوع الليمت معروف (من الـ quotaId في جسم الخطأ):
  *  perDay = ليمت النهارده خلص (مفيش فايدة من الانتظار)،
@@ -494,7 +494,7 @@ class GeminiRepository(private val context: Context) {
         // (Build 67: بيتنده مع المحرك — بتشخيص فلتر الكلام: عدد مقاطع
         // الكلام اللي الفلتر لقاها، وإجمالي مدة الكلام بالثواني، ولو
         // الفلتر مالقاش كلام وفرّغنا بنوافذ ثابتة — للعرض في الواجهة.)
-        onOfflineDiagnostics: ((segments: Int, speechSeconds: Float, emptyFallback: Boolean) -> Unit)? = null
+        onOfflineDiagnostics: ((OfflinePack.OfflineDiagnostics) -> Unit)? = null
     ): Result<String> {
         val baseSttOrder = orderedProviders(
             transcriptionProvider,
@@ -617,7 +617,7 @@ class GeminiRepository(private val context: Context) {
         // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
         onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null,
         // (Build 67: تشخيص فلتر الكلام — للعرض في الواجهة.)
-        onOfflineDiagnostics: ((segments: Int, speechSeconds: Float, emptyFallback: Boolean) -> Unit)? = null
+        onOfflineDiagnostics: ((OfflinePack.OfflineDiagnostics) -> Unit)? = null
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -669,10 +669,32 @@ class GeminiRepository(private val context: Context) {
                     // بيه، ولو FastConformer وقع وكمّلنا بـ Whisper بيتبيّن ده.)
                     "offline" -> {
                         if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments من غير نت…")
-                        val result = offlinePack.transcribeFile(seg)
-                        onOfflineEngine?.invoke(result.engine, result.usedFallback, result.fallbackReason)
-                        onOfflineDiagnostics?.invoke(result.vadSegments, result.vadSpeechSeconds, result.vadEmptyFallback)
-                        result.text
+                        try {
+                            val result = offlinePack.transcribeFile(seg)
+                            onOfflineEngine?.invoke(result.engine, result.usedFallback, result.fallbackReason)
+                            onOfflineDiagnostics?.invoke(
+                                OfflinePack.OfflineDiagnostics(
+                                    engine = result.engine,
+                                    vadSegments = result.vadSegments,
+                                    vadSpeechSeconds = result.vadSpeechSeconds,
+                                    vadEmptyFallback = result.vadEmptyFallback,
+                                    audioRms = result.audioRms,
+                                    totalDurationSeconds = result.totalDurationSeconds,
+                                    windowsTried = result.windowsTried,
+                                    usedFallback = result.usedFallback,
+                                    fallbackReason = result.fallbackReason
+                                )
+                            )
+                            result.text
+                        } catch (e: OfflinePack.OfflineTranscriptionFailure) {
+                            // (Build 68: التشخيص بيتبعت للواجهة حتى لما التفريغ
+                            // يفشل — قبل كده الكولباك كان بيتنادى بس بعد
+                            // النجاح، فالشاشة كانت بتخفي التشخيص في حالة
+                            // الفشل بالظبط، وهي الحالة اللي محتاجاه.)
+                            onOfflineEngine?.invoke(e.diagnostics.engine, e.diagnostics.usedFallback, e.diagnostics.fallbackReason)
+                            onOfflineDiagnostics?.invoke(e.diagnostics)
+                            throw e
+                        }
                     }
                     else -> continue
                 }

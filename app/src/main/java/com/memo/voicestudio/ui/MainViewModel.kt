@@ -768,6 +768,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var transOfflineVadEmptyFallback by mutableStateOf(false)
         private set
+    /** (Build 68: باقي تشخيص التفريغ من غير نت — مستوى الصوت ومدة الملف
+     *  وعدد النوافذ اللي اتبعتت للموديل — بيتبيّن حتى لما التفريغ يفشل.) */
+    var transOfflineAudioRms by mutableStateOf(0f)
+        private set
+    var transOfflineDurationSeconds by mutableStateOf(0f)
+        private set
+    var transOfflineWindowsTried by mutableStateOf(0)
+        private set
     var sharedText by mutableStateOf("")
         private set
     var transSegmentCurrent by mutableStateOf(0)
@@ -843,6 +851,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transOfflineVadSegments = state.offlineVadSegments
                 transOfflineVadSpeechSeconds = state.offlineVadSpeechSeconds
                 transOfflineVadEmptyFallback = state.offlineVadEmptyFallback
+                // (Build 68: باقي التشخيص — مستوى الصوت ومدة الملف وعدد النوافذ.)
+                transOfflineAudioRms = state.offlineAudioRms
+                transOfflineDurationSeconds = state.offlineDurationSeconds
+                transOfflineWindowsTried = state.offlineWindowsTried
                 if (state.result.isNotBlank()) {
                     transResult = state.result
                     sharedText = state.result
@@ -937,6 +949,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transOfflineVadSegments = 0
         transOfflineVadSpeechSeconds = 0f
         transOfflineVadEmptyFallback = false
+        // (Build 68: مسح باقي التشخيص.)
+        transOfflineAudioRms = 0f
+        transOfflineDurationSeconds = 0f
+        transOfflineWindowsTried = 0
         isTranscribing = true
         // التفريغ بيشتغل في فورجراوند سيرفس عشان يكمّل في الخلفية.
         // لو السيرفس مقدرش يبدأ، نرجّع الحالة بدل ما الشاشة تفضل تلف على الفاضي.
@@ -984,6 +1000,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transOfflineVadSegments = 0
         transOfflineVadSpeechSeconds = 0f
         transOfflineVadEmptyFallback = false
+        // (Build 68: مسح باقي التشخيص.)
+        transOfflineAudioRms = 0f
+        transOfflineDurationSeconds = 0f
+        transOfflineWindowsTried = 0
         isTranscribing = true
         linkJob = viewModelScope.launch(Dispatchers.IO) {
             try {

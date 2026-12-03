@@ -237,6 +237,14 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
                 "مقاطع الكلام: ${viewModel.transOfflineVadSegments} • مدة الكلام: ${"%.1f".format(viewModel.transOfflineVadSpeechSeconds)} ث",
                 fontSize = 16.sp
             )
+            // (Build 68: باقي التشخيص — مستوى الصوت ومدة الملف وعدد النوافذ
+            // اللي اتبعتت للموديل — بيتبيّن حتى لما التفريغ يفشل، عشان
+            // نعرف الموديل شاف الصوت ولا لأ.)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "مستوى الصوت: ${"%.3f".format(viewModel.transOfflineAudioRms)} • مدة الملف: ${"%.1f".format(viewModel.transOfflineDurationSeconds)} ث • نوافذ جرّبناها: ${viewModel.transOfflineWindowsTried}",
+                fontSize = 16.sp
+            )
             if (viewModel.transOfflineVadEmptyFallback) {
                 Spacer(Modifier.height(4.dp))
                 Text(

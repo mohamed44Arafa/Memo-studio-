@@ -46,7 +46,12 @@ data class TranscriptionState(
     // وفرّغنا بنوافذ ثابتة — عشان الشاشة تبيّنه.)
     val offlineVadSegments: Int = 0,
     val offlineVadSpeechSeconds: Float = 0f,
-    val offlineVadEmptyFallback: Boolean = false
+    val offlineVadEmptyFallback: Boolean = false,
+    // (Build 68: باقي التشخيص — مستوى الصوت ومدة الملف وعدد النوافذ —
+    // عشان يتبيّن حتى لما التفريغ يفشل.)
+    val offlineAudioRms: Float = 0f,
+    val offlineDurationSeconds: Float = 0f,
+    val offlineWindowsTried: Int = 0
 )
 
 /**
@@ -439,15 +444,20 @@ class TranscriptionService : Service() {
                 },
                 // (Build 67: تشخيص فلتر الكلام من غير نت — بيتسجّل في الحالة
                 // عشان الشاشة تبيّنه.)
-                onOfflineDiagnostics = { segments, speechSeconds, emptyFallback ->
-                    currentOfflineVadSegments = segments
-                    currentOfflineVadSpeechSeconds = speechSeconds
-                    currentOfflineVadEmptyFallback = emptyFallback
+                // (Build 68: بقى كائن تشخيص كامل — فيه كمان مستوى الصوت
+                // ومدة الملف وعدد النوافذ — وبيتنده حتى لما التفريغ يفشل.)
+                onOfflineDiagnostics = { diag ->
+                    currentOfflineVadSegments = diag.vadSegments
+                    currentOfflineVadSpeechSeconds = diag.vadSpeechSeconds
+                    currentOfflineVadEmptyFallback = diag.vadEmptyFallback
                     TranscriptionStore.update {
                         it.copy(
-                            offlineVadSegments = segments,
-                            offlineVadSpeechSeconds = speechSeconds,
-                            offlineVadEmptyFallback = emptyFallback
+                            offlineVadSegments = diag.vadSegments,
+                            offlineVadSpeechSeconds = diag.vadSpeechSeconds,
+                            offlineVadEmptyFallback = diag.vadEmptyFallback,
+                            offlineAudioRms = diag.audioRms,
+                            offlineDurationSeconds = diag.totalDurationSeconds,
+                            offlineWindowsTried = diag.windowsTried
                         )
                     }
                 }

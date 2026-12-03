@@ -475,8 +475,41 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         val vadSegments: Int = 0,
         val vadSpeechSeconds: Float = 0f,
         /** true لو الفلتر مالقاش أي كلام في مقطع وفرّغناه كله بنوافذ ثابتة. */
-        val vadEmptyFallback: Boolean = false
+        val vadEmptyFallback: Boolean = false,
+        /** مستوى الصوت قبل التطبيع (RMS) — عشان نفرّق الصامت عن الواضح. */
+        val audioRms: Float = 0f,
+        /** مدة الصوت الكلية بالثواني. */
+        val totalDurationSeconds: Float = 0f,
+        /** عدد النوافذ/المقاطع اللي اتبعتت للموديل فعلاً. */
+        val windowsTried: Int = 0
     )
+
+    /**
+     * تشخيص التفريغ من غير نت — بيترد مع النتيجة الناجحة ومع الخطأ كمان.
+     * (Build 68: قبل كده التشخيص كان بيتبعت للواجهة بس لما التفريغ ينجح،
+     * ففي حالة الفشل — وهي الحالة اللي محتاجة التشخيص أصلاً — كانت
+     * الشاشة بتخفي كل حاجة.)
+     */
+    data class OfflineDiagnostics(
+        val engine: String,
+        val vadSegments: Int = 0,
+        val vadSpeechSeconds: Float = 0f,
+        val vadEmptyFallback: Boolean = false,
+        val audioRms: Float = 0f,
+        val totalDurationSeconds: Float = 0f,
+        val windowsTried: Int = 0,
+        val usedFallback: Boolean = false,
+        val fallbackReason: String? = null
+    )
+
+    /**
+     * فشل تفريغ من غير نت شايل التشخيص معاه — الواجهة تبيّن التشخيص
+     * حتى لما التفريغ يفشل. (Build 68)
+     */
+    class OfflineTranscriptionFailure(
+        message: String,
+        val diagnostics: OfflineDiagnostics
+    ) : ProviderFailureException(message)
 
     /**
      * تفريغ ملف صوتي من غير نت — بيتقسّم لمقاطع 3 دقايق (عشان الذاكرة)،
@@ -505,6 +538,15 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         var totalVadSegments = 0
         var totalVadSpeechSec = 0f
         var vadEmptyFallback = false
+        // (Build 68: تشخيص إضافي للخطأ — مستوى الصوت قبل التطبيع (عشان
+        // نفرّق الصامت عن الواضح)، ومدة الصوت الكلية، وعدد النوافذ اللي
+        // اتبعتت للموديل، وأول مقطعين (لرأي تاني من Whisper لو
+        // FastConformer رجّع فاضي).)
+        var totalRmsSumSq = 0.0
+        var totalRmsCount = 0L
+        var totalDurationSec = 0f
+        var windowsTried = 0
+        val firstSegments = ArrayList<FloatArray>()
         try {
             recognizer = try {
                 if (fcReady()) {
@@ -542,7 +584,15 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                     throw ProviderFailureException("مش قادر أفك ترميز الملف ده من غير نت.")
                 }
                 if (decoded.samples.isEmpty()) continue
-                val samples16k = normalizeLoudness(resampleTo16k(decoded.samples, decoded.sampleRate))
+                // (Build 68: مستوى الصوت ومدة الملف بيتقاسوا قبل التطبيع،
+                // عشان التشخيص يقول الصوت كان واطي ولا واضح فعلاً.)
+                val resampled = resampleTo16k(decoded.samples, decoded.sampleRate)
+                var sliceSumSq = 0.0
+                for (s in resampled) sliceSumSq += (s * s).toDouble()
+                totalRmsSumSq += sliceSumSq
+                totalRmsCount += resampled.size
+                totalDurationSec += decoded.samples.size.toFloat() / decoded.sampleRate.toFloat()
+                val samples16k = normalizeLoudness(resampled)
                 // (Build 67: إصلاح ثغرة "الفلتر مالقاش كلام" — لو الـ VAD شغال
                 // بس رجّع قائمة فاضية (مفيش كلام)، بنعامله زي "مش متاح"
                 // وبنفرّغ المقطع كله بنوافذ ثابتة، بدل ما النتيجة تطلع
@@ -575,6 +625,10 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                 }
                 for (segment in segments) {
                     if (segment.isEmpty()) continue
+                    windowsTried++
+                    // (Build 68: أول مقطعين بيتخزّنوا لرأي تاني من Whisper
+                    // لو FastConformer رجّع فاضي على كل النوافذ.)
+                    if (firstSegments.size < 2) firstSegments.add(segment.copyOf())
                     val stream = rec.createStream()
                     try {
                         stream.acceptWaveform(segment, 16000)
@@ -600,9 +654,52 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         // (Build 67: نتيجة فاضية من غير نت عمرها ما تتعرض كنجاح — لو النص
         // لسه فاضي بعد ما جرّبنا النوافذ الثابتة، بنرجّع خطأ حقيقي بدل
         // رسالة "مفيش كلام واضح" اللي كانت بتخفي إن مفيش حاجة اتلقطت.)
+        // (Build 68: الخطأ ده بقى شايل التشخيص معاه، وبيفرّق بين "الملف
+        // شبه صامت" و"الموديل ما لقطش كلام رغم إن الصوت واضح" — فالرسالة
+        // متقولش "جرّب فيديو صوته أعلى" لما الصوت واضح أصلاً. وقبل
+        // الاستسلام بناخد رأي تاني من Whisper على أول مقطعين.)
         val finalText = out.toString().trim()
+        val audioRms = if (totalRmsCount > 0) kotlin.math.sqrt(totalRmsSumSq / totalRmsCount).toFloat() else 0f
+        val diag = OfflineDiagnostics(
+            engine = engineUsed,
+            vadSegments = totalVadSegments,
+            vadSpeechSeconds = totalVadSpeechSec,
+            vadEmptyFallback = vadEmptyFallback,
+            audioRms = audioRms,
+            totalDurationSeconds = totalDurationSec,
+            windowsTried = windowsTried,
+            usedFallback = usedFallback,
+            fallbackReason = fallbackReason
+        )
         if (finalText.isBlank()) {
-            throw ProviderFailureException("مفيش كلام اتلقط — جرّب فيديو صوته أعلى")
+            if (engineUsed == "fastconformer" && whisperReady() && firstSegments.isNotEmpty()) {
+                val whisperText = tryWhisperSecondOpinion(firstSegments)
+                if (whisperText.isNotBlank()) {
+                    return OfflineTranscriptionResult(
+                        text = whisperText,
+                        engine = "whisper",
+                        usedFallback = true,
+                        fallbackReason = "FastConformer رجّع نص فاضي — جرّبنا Whisper الاحتياطي",
+                        vadSegments = totalVadSegments,
+                        vadSpeechSeconds = totalVadSpeechSec,
+                        vadEmptyFallback = vadEmptyFallback,
+                        audioRms = audioRms,
+                        totalDurationSeconds = totalDurationSec,
+                        windowsTried = windowsTried
+                    )
+                }
+            }
+            if (audioRms < 0.001f) {
+                throw OfflineTranscriptionFailure(
+                    "الملف شبه صامت — مفيش صوت اتلقط منه أصلاً",
+                    diag
+                )
+            } else {
+                throw OfflineTranscriptionFailure(
+                    "FastConformer ما لقطش كلام من الملف ده رغم إن صوته واضح — دي مشكلة في الموديل مش في صوتك. جرّب التفريغ أونلاين لما النت يرجع.",
+                    diag
+                )
+            }
         }
         return OfflineTranscriptionResult(
             text = finalText,
@@ -611,8 +708,48 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
             fallbackReason = fallbackReason,
             vadSegments = totalVadSegments,
             vadSpeechSeconds = totalVadSpeechSec,
-            vadEmptyFallback = vadEmptyFallback
+            vadEmptyFallback = vadEmptyFallback,
+            audioRms = audioRms,
+            totalDurationSeconds = totalDurationSec,
+            windowsTried = windowsTried
         )
+    }
+
+    /**
+     * رأي تاني من Whisper base على أول مقطعين — بيتنده بس لما FastConformer
+     * يرجّع نص فاضي على كل النوافذ. Whisper أبطأ بس بيرجّع نص ملخبط بدل
+     * الفاضي، وده على الأقل يثبت إن فيه صوت. بيرجّع "" لو Whisper نفسه
+     * ما اشتغلش أو رجّع فاضي. (Build 68)
+     */
+    private fun tryWhisperSecondOpinion(segments: List<FloatArray>): String {
+        val rec = try {
+            newWhisperRecognizer()
+        } catch (e: Exception) {
+            return ""
+        }
+        return try {
+            val out = StringBuilder()
+            for (segment in segments) {
+                if (segment.isEmpty()) continue
+                val stream = rec.createStream()
+                try {
+                    stream.acceptWaveform(segment, 16000)
+                    rec.decode(stream)
+                    val t = rec.getResult(stream).text.trim()
+                    if (t.isNotBlank()) {
+                        if (out.isNotEmpty()) out.append(" ")
+                        out.append(t)
+                    }
+                } finally {
+                    try { stream.release() } catch (ignored: Exception) { }
+                }
+            }
+            out.toString().trim()
+        } catch (e: Exception) {
+            ""
+        } finally {
+            try { rec.release() } catch (ignored: Exception) { }
+        }
     }
 
     // ---------------- الصوت من غير نت ----------------
