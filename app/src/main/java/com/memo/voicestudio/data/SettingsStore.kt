@@ -124,7 +124,7 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("transcription_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("transcription_provider", value).apply()
 
-    /** مزود الصوت المختار يدويًا: "auto" أو "gemini" أو "edge" أو "voicetut" أو "offline" أو "azure" أو "elevenlabs" أو "cartesia" أو "system" */
+    /** مزود الصوت المختار يدويًا: "auto" أو "gemini" أو "edge" أو "voicetut" أو "azure" أو "elevenlabs" أو "cartesia" أو "system" */
     var voiceProvider: String
         get() = prefs.getString("voice_provider", "auto") ?: "auto"
         set(value) = prefs.edit().putString("voice_provider", value).apply()
@@ -133,18 +133,6 @@ class SettingsStore(context: Context) {
     var voiceTutSpeaker: String
         get() = prefs.getString("voicetut_speaker", "") ?: ""
         set(value) = prefs.edit().putString("voicetut_speaker", value).apply()
-
-    /** حزمة "من غير نت" مفعّلة ولا لأ (Build 60) — التفريغ والصوت من غير نت
-     *  بيشتغلوا بس لو دي مفعّلة والموديلات متحمّلة. */
-    var offlinePackEnabled: Boolean
-        get() = prefs.getBoolean("offline_pack_enabled", false)
-        set(value) = prefs.edit().putBoolean("offline_pack_enabled", value).apply()
-
-    /** اتعرض اقتراح «اختار صوت من غير نت» بعد تحميل الحزمة ولا لسه (Build 65) —
-     *  بيظهر مرة واحدة بس بعد أول تحميل ناجح للحزمة. */
-    var offlineVoicePromptShown: Boolean
-        get() = prefs.getBoolean("offline_voice_prompt_shown", false)
-        set(value) = prefs.edit().putBoolean("offline_voice_prompt_shown", value).apply()
 
     /** عدد حروف مقطع الصوت الواحد (1500 / 2500 / 3500 / 5000) — الافتراضي 2500. (Build 53) */
     var ttsChunkChars: Int

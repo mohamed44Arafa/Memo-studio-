@@ -36,22 +36,7 @@ data class TranscriptionState(
     val totalSegments: Int = 0,
     val result: String = "",
     val error: String? = null,
-    val provider: String = "",
-    // (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً — "fastconformer"
-    // أو "whisper" — وتنبيه لو FastConformer وقع وكمّلنا بالبديل.)
-    val offlineEngine: String = "",
-    val offlineFallbackNotice: String? = null,
-    // (Build 67: تشخيص فلتر الكلام من غير نت — عدد مقاطع الكلام اللي
-    // الفلتر لقاها، وإجمالي مدة الكلام بالثواني، ولو الفلتر مالقاش كلام
-    // وفرّغنا بنوافذ ثابتة — عشان الشاشة تبيّنه.)
-    val offlineVadSegments: Int = 0,
-    val offlineVadSpeechSeconds: Float = 0f,
-    val offlineVadEmptyFallback: Boolean = false,
-    // (Build 68: باقي التشخيص — مستوى الصوت ومدة الملف وعدد النوافذ —
-    // عشان يتبيّن حتى لما التفريغ يفشل.)
-    val offlineAudioRms: Float = 0f,
-    val offlineDurationSeconds: Float = 0f,
-    val offlineWindowsTried: Int = 0
+    val provider: String = ""
 )
 
 /**
@@ -284,12 +269,6 @@ class TranscriptionService : Service() {
     private var currentSpeechKind = "voice"
     private var currentSpeechResume = false
     private var currentFileName = ""
-    // (Build 66: محرك التفريغ من غير نت للمهمة الحالية + تنبيه التبديل للبديل.)
-    private var currentOfflineEngine = ""
-    private var currentOfflineFallbackNotice: String? = null
-    private var currentOfflineVadSegments = 0
-    private var currentOfflineVadSpeechSeconds = 0f
-    private var currentOfflineVadEmptyFallback = false
     private var currentStatus = "بنبدأ…"
     private var currentSegment = 0
     private var totalSegments = 0
@@ -367,23 +346,12 @@ class TranscriptionService : Service() {
             currentStatus = "بنبدأ…"
             currentSegment = 0
             totalSegments = 0
-            currentOfflineEngine = ""
-            currentOfflineFallbackNotice = null
-            currentOfflineVadSegments = 0
-            currentOfflineVadSpeechSeconds = 0f
-            currentOfflineVadEmptyFallback = false
             isFinished = false
 
             // لازم startForeground فورًا (قبل أي شغل شبكة) وإلا النظام يوقف السيرفس.
             startForeground(NOTIFICATION_ID, buildNotification())
             TranscriptionStore.update {
-                TranscriptionState(
-                    running = true, fileName = currentFileName, status = "بنبدأ…",
-                    // (Build 66: مسح محرك المهمة اللي فاتت — كل مهمة بتبيّن محركها.)
-                    offlineEngine = "", offlineFallbackNotice = null,
-                    // (Build 67: مسح تشخيص الفلتر بتاع المهمة اللي فاتت.)
-                    offlineVadSegments = 0, offlineVadSpeechSeconds = 0f, offlineVadEmptyFallback = false
-                )
+                TranscriptionState(running = true, fileName = currentFileName, status = "بنبدأ…")
             }
             transcribeJob = serviceScope.launch {
                 runTranscription(File(path), mimeType, startId)
@@ -420,47 +388,7 @@ class TranscriptionService : Service() {
                 // (Build 56: المفتاح التاني لكل مزود.)
                 apiKey2 = settings.apiKey2.trim(),
                 groqApiKey2 = settings.groqApiKey2.trim(),
-                deepgramApiKey2 = settings.deepgramApiKey2.trim(),
-                // (Build 60: حزمة "من غير نت" — بديل أخير للتفريغ لو مفعّلة ومتحمّلة.)
-                offlineEnabled = settings.offlinePackEnabled,
-                // (Build 66: المحرك اللي فرّغ فعلاً من غير نت — بيتسجّل في الحالة
-                // عشان الشاشة تبيّنه، ولو FastConformer وقع وكمّلنا بـ Whisper
-                // بيظهر تنبيه واضح بدل التبديل الصامت.)
-                onOfflineEngine = { engine, usedFallback, reason ->
-                    currentOfflineEngine = engine
-                    currentOfflineFallbackNotice = if (usedFallback) {
-                        "⚠️ محرك التفريغ FastConformer ما اشتغلش — كمّلنا بـ Whisper الاحتياطي" +
-                            (reason?.let { " ($it)" } ?: "") +
-                            ". النتيجة ممكن تبقى أقل دقة."
-                    } else {
-                        null
-                    }
-                    TranscriptionStore.update {
-                        it.copy(
-                            offlineEngine = engine,
-                            offlineFallbackNotice = currentOfflineFallbackNotice
-                        )
-                    }
-                },
-                // (Build 67: تشخيص فلتر الكلام من غير نت — بيتسجّل في الحالة
-                // عشان الشاشة تبيّنه.)
-                // (Build 68: بقى كائن تشخيص كامل — فيه كمان مستوى الصوت
-                // ومدة الملف وعدد النوافذ — وبيتنده حتى لما التفريغ يفشل.)
-                onOfflineDiagnostics = { diag ->
-                    currentOfflineVadSegments = diag.vadSegments
-                    currentOfflineVadSpeechSeconds = diag.vadSpeechSeconds
-                    currentOfflineVadEmptyFallback = diag.vadEmptyFallback
-                    TranscriptionStore.update {
-                        it.copy(
-                            offlineVadSegments = diag.vadSegments,
-                            offlineVadSpeechSeconds = diag.vadSpeechSeconds,
-                            offlineVadEmptyFallback = diag.vadEmptyFallback,
-                            offlineAudioRms = diag.audioRms,
-                            offlineDurationSeconds = diag.totalDurationSeconds,
-                            offlineWindowsTried = diag.windowsTried
-                        )
-                    }
-                }
+                deepgramApiKey2 = settings.deepgramApiKey2.trim()
             )
             result
                 .onSuccess { text ->
@@ -470,14 +398,8 @@ class TranscriptionService : Service() {
                     TranscriptionStore.saveResult(applicationContext, displayText)
                     // نتيجة جديدة غير محفوظة — الحفظ القديم كان للنص اللي قبله.
                     settings.isTranscriptionSaved = false
-                    // (Build 66: حالة الانتهاء بتبيّن المحرك اللي فرّغ فعلاً.)
-                    val engineSuffix = when (currentOfflineEngine) {
-                        "fastconformer" -> " (FastConformer)"
-                        "whisper" -> " (Whisper)"
-                        else -> ""
-                    }
                     TranscriptionStore.update {
-                        it.copy(running = false, status = "خلص التفريغ ✔$engineSuffix", result = displayText)
+                        it.copy(running = false, status = "خلص التفريغ ✔", result = displayText)
                     }
                     finishWithNotification("اكتمل التفريغ ✔", "اضغط لعرض النص")
                     delay(3000)
@@ -558,9 +480,7 @@ class TranscriptionService : Service() {
                 cartesiaApiKey2 = settings.cartesiaApiKey2.trim(),
                 groqApiKey = settings.groqApiKey.trim(),
                 groqApiKey2 = settings.groqApiKey2.trim(),
-                openRouterApiKey = settings.openRouterApiKey.trim(),
-                // (Build 60: حزمة "من غير نت" — الصوت اليدوي لو مختار من الإعدادات.)
-                offlineEnabled = settings.offlinePackEnabled
+                openRouterApiKey = settings.openRouterApiKey.trim()
             )
             result
                 .onSuccess { wav ->

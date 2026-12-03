@@ -24,7 +24,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,9 +50,6 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
     var linkText by remember { mutableStateOf("") }
     /** تأكيد مسح التفريغ المحفوظ («امسح؟» — تأكيد من خطوتين). (Build 57) */
     var confirmDeleteTranscription by remember { mutableStateOf(false) }
-
-    // (Build 65: حدّث حالة النت لما الشاشة تتفتح — للّافتة «مفيش نت».)
-    LaunchedEffect(Unit) { viewModel.refreshConnectivity() }
 
     fun handlePicked(uri: Uri?, defaultName: String) {
         if (uri == null) return
@@ -91,15 +87,6 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
     ) {
         Text("تفريغ الفيديو والصوت", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        // (Build 65: لافتة واضحة لما النت يقطع — الحزمة من غير نت هي اللي هتفرّغ.)
-        if (!viewModel.isOnline) {
-            Text(
-                if (viewModel.isOfflinePackReady()) "📶 مفيش نت — هنستخدم الحزمة من غير نت"
-                else "📶 مفيش نت — وحزمة «من غير نت» مش متحمّلة، فالتفريغ مش هيشتغل لحد ما النت يرجع",
-                fontSize = 16.sp, fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
-        }
         Text(
             "اختار فيديو أو ملف صوتي، والتطبيق يحوّله لنص عربي دقيق باستخدام Gemini. الملف بيترفع على سيرفر Google للتفريغ بس.",
             fontSize = 16.sp
@@ -220,45 +207,6 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
         if (viewModel.transStatus.isNotBlank()) {
             Spacer(Modifier.height(16.dp))
             Text(viewModel.transStatus, fontSize = 16.sp)
-        }
-
-        // (Build 66: المحرك اللي فرّغ فعلاً من غير نت — FastConformer أو Whisper —
-        // وتنبيه واضح لو FastConformer وقع وكمّلنا بالبديل، بدل التبديل الصامت.)
-        if (viewModel.transOfflineEngine.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "المحرّك: ${if (viewModel.transOfflineEngine == "fastconformer") "FastConformer" else "Whisper"}",
-                fontSize = 16.sp
-            )
-            // (Build 67: تشخيص فلتر الكلام — عدد مقاطع الكلام اللي الفلتر
-            // لقاها ومدة الكلام، عشان لو النتيجة فاضية نعرف الفلتر لقى إيه.)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "مقاطع الكلام: ${viewModel.transOfflineVadSegments} • مدة الكلام: ${"%.1f".format(viewModel.transOfflineVadSpeechSeconds)} ث",
-                fontSize = 16.sp
-            )
-            // (Build 68: باقي التشخيص — مستوى الصوت ومدة الملف وعدد النوافذ
-            // اللي اتبعتت للموديل — بيتبيّن حتى لما التفريغ يفشل، عشان
-            // نعرف الموديل شاف الصوت ولا لأ.)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "مستوى الصوت: ${"%.3f".format(viewModel.transOfflineAudioRms)} • مدة الملف: ${"%.1f".format(viewModel.transOfflineDurationSeconds)} ث • نوافذ جرّبناها: ${viewModel.transOfflineWindowsTried}",
-                fontSize = 16.sp
-            )
-            if (viewModel.transOfflineVadEmptyFallback) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "⚠️ الفلتر مالقاش كلام واضح — فرّغنا الفيديو كله من غير فلتر.",
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold
-                )
-            }
-        }
-        if (viewModel.transOfflineFallbackNotice != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                viewModel.transOfflineFallbackNotice!!,
-                fontSize = 16.sp, fontWeight = FontWeight.Bold
-            )
         }
 
         if (viewModel.transResult.isNotBlank()) {

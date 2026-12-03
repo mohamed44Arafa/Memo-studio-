@@ -1,6 +1,7 @@
 package com.memo.voicestudio.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,17 +9,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,9 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -42,41 +40,31 @@ import com.memo.voicestudio.data.VoiceTutTts
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
-    var keyInput by rememberSaveable(viewModel.apiKey) { mutableStateOf(viewModel.apiKey) }
-    var groqInput by rememberSaveable(viewModel.groqApiKey) { mutableStateOf(viewModel.groqApiKey) }
-    var azureInput by rememberSaveable(viewModel.azureApiKey) { mutableStateOf(viewModel.azureApiKey) }
-    var regionInput by rememberSaveable(viewModel.azureRegion) { mutableStateOf(viewModel.azureRegion) }
-    var deepgramInput by rememberSaveable(viewModel.deepgramApiKey) { mutableStateOf(viewModel.deepgramApiKey) }
-    var elevenLabsInput by rememberSaveable(viewModel.elevenLabsApiKey) { mutableStateOf(viewModel.elevenLabsApiKey) }
-    var cartesiaInput by rememberSaveable(viewModel.cartesiaApiKey) { mutableStateOf(viewModel.cartesiaApiKey) }
-    var ocrSpaceInput by rememberSaveable(viewModel.ocrSpaceApiKey) { mutableStateOf(viewModel.ocrSpaceApiKey) }
+    val scroll = rememberScrollState()
+    var keyInput by remember(viewModel.apiKey) { mutableStateOf(viewModel.apiKey) }
+    var groqInput by remember(viewModel.groqApiKey) { mutableStateOf(viewModel.groqApiKey) }
+    var azureInput by remember(viewModel.azureApiKey) { mutableStateOf(viewModel.azureApiKey) }
+    var regionInput by remember(viewModel.azureRegion) { mutableStateOf(viewModel.azureRegion) }
+    var deepgramInput by remember(viewModel.deepgramApiKey) { mutableStateOf(viewModel.deepgramApiKey) }
+    var elevenLabsInput by remember(viewModel.elevenLabsApiKey) { mutableStateOf(viewModel.elevenLabsApiKey) }
+    var cartesiaInput by remember(viewModel.cartesiaApiKey) { mutableStateOf(viewModel.cartesiaApiKey) }
+    var ocrSpaceInput by remember(viewModel.ocrSpaceApiKey) { mutableStateOf(viewModel.ocrSpaceApiKey) }
     // (Build 56: خانات المفتاح التاني + OpenRouter.)
-    var keyInput2 by rememberSaveable(viewModel.apiKey2) { mutableStateOf(viewModel.apiKey2) }
-    var groqInput2 by rememberSaveable(viewModel.groqApiKey2) { mutableStateOf(viewModel.groqApiKey2) }
-    var deepgramInput2 by rememberSaveable(viewModel.deepgramApiKey2) { mutableStateOf(viewModel.deepgramApiKey2) }
-    var elevenLabsInput2 by rememberSaveable(viewModel.elevenLabsApiKey2) { mutableStateOf(viewModel.elevenLabsApiKey2) }
-    var cartesiaInput2 by rememberSaveable(viewModel.cartesiaApiKey2) { mutableStateOf(viewModel.cartesiaApiKey2) }
-    var openRouterInput by rememberSaveable(viewModel.openRouterApiKey) { mutableStateOf(viewModel.openRouterApiKey) }
+    var keyInput2 by remember(viewModel.apiKey2) { mutableStateOf(viewModel.apiKey2) }
+    var groqInput2 by remember(viewModel.groqApiKey2) { mutableStateOf(viewModel.groqApiKey2) }
+    var deepgramInput2 by remember(viewModel.deepgramApiKey2) { mutableStateOf(viewModel.deepgramApiKey2) }
+    var elevenLabsInput2 by remember(viewModel.elevenLabsApiKey2) { mutableStateOf(viewModel.elevenLabsApiKey2) }
+    var cartesiaInput2 by remember(viewModel.cartesiaApiKey2) { mutableStateOf(viewModel.cartesiaApiKey2) }
+    var openRouterInput by remember(viewModel.openRouterApiKey) { mutableStateOf(viewModel.openRouterApiKey) }
     // (Build 59: قايمة اختيار صوت VoiceTuT — بتتفتح من زرار جنب شريحة VoiceTuT.)
     var voiceTutSpeakerMenuExpanded by remember { mutableStateOf(false) }
 
-    // (LazyColumn — Build 60: ده لازم يكون هنا في مستوى الشاشة مش جوه item،
-    // عشان لو كان جوه item كان هيتنفذ من جديد كل مرة قسم "الاستهلاك" يرجع يبان
-    // على الشاشة بعد السكرول.)
-    LaunchedEffect(Unit) {
-        viewModel.refreshUsage()
-        // (Build 60: حالة حزمة "من غير نت" — متحمّلة ولا لأ.)
-        viewModel.refreshOfflinePackStatus()
-        // (Build 65: حالة النت — للّافتة «مفيش نت» والتبديل للحزمة.)
-        viewModel.refreshConnectivity()
-    }
-
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(scroll)
             .padding(20.dp)
     ) {
-        item {
         Text("الإعدادات", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
 
@@ -143,8 +131,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         Text("مفتاح من حساب Google تاني — بيتجرّب لو المفتاح الأول خلّص ليمته.", fontSize = 14.sp)
 
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("إزاي تجيب مفتاح مجاني؟", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -157,8 +143,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
 
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("حدود الباقة المجانية", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -172,8 +156,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         // (Build 54: الاستهلاك — عدّاد محلي لكل مزود جنب الليمت بتاعه،
         // وElevenLabs رصيده الحقيقي من السيرفر. العداد بيحسب اللي بيعدّي
         // من البرنامج بس — مش اللي بتستخدمه برّه البرنامج.)
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("الاستهلاك", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -182,6 +164,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
         Spacer(Modifier.height(12.dp))
+        LaunchedEffect(Unit) { viewModel.refreshUsage() }
         key(viewModel.usageVersion) {
             val usage = viewModel.usageStore
             Text("صوت Gemini — النهاردة:", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -233,8 +216,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Text(viewModel.usageResetMessage, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
 
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("مفاتيح احتياطية (للتبديل التلقائي)", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -290,8 +271,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("مجاني ومن غير كارت — من console.groq.com/keys", fontSize = 14.sp)
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح Azure (للصوت)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -335,8 +314,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         }
         Spacer(Modifier.height(8.dp))
         Text("فيه صوت مصري — من Azure، وممكن يطلب كارت.", fontSize = 14.sp)
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح Deepgram (للتفريغ)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -385,8 +362,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من deepgram.com ← Console ← API Keys — رصيد ٢٠٠ دولار مرة واحدة", fontSize = 14.sp)
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح ElevenLabs (للصوت)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -435,8 +410,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من elevenlabs.io — مفتاح API — ١٠ آلاف نقطة كل شهر", fontSize = 14.sp)
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح Cartesia (للصوت)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -485,8 +458,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من cartesia.ai ← Play ← API key — ٢٠ ألف نقطة كل شهر", fontSize = 14.sp)
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         // (Build 56: مفتاح OpenRouter — بديل تالت لكتابة حوار البودكاست لما Gemini وGroq يفشلوا.)
         Text("مفتاح OpenRouter (لحوار البودكاست)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -507,8 +478,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من openrouter.ai ← حساب مجاني — الموديلات المجانية 50 طلب في اليوم", fontSize = 14.sp)
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح OCR.space (قارئ احتياطي لصور الـ PDF)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -545,96 +514,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         Text("من ocr.space ← مفتاح مجاني — ٢٥ ألف قراءة كل شهر، من غير بطاقة", fontSize = 14.sp)
 
-        }
-        item {
-        Spacer(Modifier.height(24.dp))
-        Text("حزمة من غير نت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "تفريغ وصوت بيشتغلوا على موبايلك من غير إنترنت ومن غير ليمت يومي — بعد ما الموديلات تتحمّل مرة واحدة (حوالي 240 ميجا، الأفضل على الواي فاي). التفريغ بموديل FastConformer مدرّب على العربي، والصوت فصحى بصوت ميرو — مش مصري.",
-            fontSize = 16.sp
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(
-                checked = viewModel.offlinePackEnabled,
-                onCheckedChange = { viewModel.saveOfflinePackEnabled(it) }
-            )
-            Text(
-                if (viewModel.offlinePackEnabled) "الحزمة شغّالة" else "الحزمة مطفية",
-                fontSize = 16.sp,
-                modifier = Modifier.padding(start = 12.dp)
-            )
-        }
-        if (viewModel.offlinePackEnabled) {
-            Spacer(Modifier.height(12.dp))
-            if (viewModel.offlinePackDownloaded) {
-                Text("الحزمة متحمّلة وجاهزة ✔", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text("لو النت قطع، التفريغ والصوت هيشتغلوا من الحزمة لوحدهم من غير ما تعمل حاجة. والصوت تقدر تختاره من «مزود الصوت» تحت.", fontSize = 14.sp)
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = { viewModel.testOfflineVoice() },
-                    enabled = !viewModel.isTestingOfflineVoice,
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
-                ) { Text("🔊 جرّب الصوت من غير نت", fontSize = 16.sp) }
-                if (viewModel.isTestingOfflineVoice) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("بنجرّب الصوت…", fontSize = 16.sp)
-                }
-                if (viewModel.offlineVoiceTestResult != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(viewModel.offlineVoiceTestResult ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                }
-                // (Build 65: الحزمة القديمة موجودة والجديدة لسه — زر تحديث يدوي
-                // لو التحميل التلقائي ما اشتغلش أو وقف.)
-                if (viewModel.offlineNeedsUpgrade && !viewModel.offlineDownloading) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("في نسخة جديدة من الحزمة: تفريغ أدق للمصري وصوت ميرو بدل كريم — حوالي 240 ميجا تحميل مرة واحدة.", fontSize = 14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { viewModel.downloadOfflinePack() },
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    ) { Text("⬆ حدّث الحزمة", fontSize = 16.sp) }
-                }
-            } else {
-                if (viewModel.offlineDownloading) {
-                    LinearProgressIndicator(
-                        progress = viewModel.offlineDownloadProgress,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-                Text(viewModel.offlineDownloadStatus ?: "بنحمّل الحزمة…", fontSize = 16.sp)
-                if (!viewModel.offlineDownloading) {
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedButton(
-                        onClick = { viewModel.downloadOfflinePack() },
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    ) { Text("حمّل الحزمة", fontSize = 16.sp) }
-                }
-            }
-            // (Build 65: اقتراح مرة واحدة بعد أول تحميل ناجح — اختيار صوت من غير نت،
-            // من غير ما نغيّر اختيار المستخدم لوحده.)
-            if (viewModel.showOfflineVoicePrompt) {
-                Spacer(Modifier.height(12.dp))
-                Text("الحزمة اتحمّلت ✔ — عايز الصوت يبقى «من غير نت» على طول؟", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { viewModel.chooseOfflineVoice() },
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) { Text("اختار صوت من غير نت", fontSize = 15.sp) }
-                    OutlinedButton(
-                        onClick = { viewModel.dismissOfflineVoicePrompt() },
-                        modifier = Modifier.weight(1f).height(52.dp)
-                    ) { Text("لأ، خلّيه زي ما هو", fontSize = 15.sp) }
-                }
-            }
-        }
-
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("اختيار المزوّد يدويًا", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -742,15 +621,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 onClick = { viewModel.saveVoiceProvider("voicetut") },
                 label = { Text("VoiceTuT", fontSize = 16.sp) }
             )
-            // (Build 60: الصوت من غير نت — بيظهر بس لما الحزمة مفعّلة ومتحمّلة.
-            // فصحى بلكنة أردنية، مش مصري.)
-            if (viewModel.isOfflinePackReady()) {
-                FilterChip(
-                    selected = viewModel.effectiveVoiceProvider() == "offline",
-                    onClick = { viewModel.saveVoiceProvider("offline") },
-                    label = { Text("من غير نت (فصحى)", fontSize = 16.sp) }
-                )
-            }
         }
         // (Build 59: اختيار صوت VoiceTuT من الـ 19 صوت — بيظهر لما VoiceTuT يكون المزوّد
         // المختار. اختيار الصوت بيظبط النوع تلقائي (راجل/ست)، زي صوت Gemini.)
@@ -845,8 +715,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Text("تلقائي = يجرب Gemini الأول، ولو فشل يجرب OCR.space. اختار OCR.space لو عايز تبدأ بيه على طول.", fontSize = 14.sp)
 
         // (Build 53: فحص التحديث — بيقارن تاريخ أحدث إصدار على GitHub مع تاريخ النسخة دي.)
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("التحديثات", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -872,8 +740,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
             ) { Text("نزّل التحديث", fontSize = 16.sp) }
         }
 
-        }
-        item {
         Spacer(Modifier.height(24.dp))
         Text("الخصوصية", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -884,7 +750,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
         Spacer(Modifier.height(24.dp))
-        }
     }
 }
 

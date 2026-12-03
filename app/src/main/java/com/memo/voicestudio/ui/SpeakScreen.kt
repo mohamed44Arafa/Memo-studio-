@@ -6,13 +6,15 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -23,7 +25,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,12 +51,10 @@ import java.io.File
 fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scroll = rememberScrollState()
     var voiceMenuExpanded by remember { mutableStateOf(false) }
     /** خانة الصوت اللي المستخدم أكّد مسحها («امسح؟» — تأكيد من خطوتين). (Build 57) */
     var confirmDeleteAudio by remember { mutableStateOf<String?>(null) }
-
-    // (Build 65: حدّث حالة النت لما الشاشة تتفتح — للّافتة «مفيش نت».)
-    LaunchedEffect(Unit) { viewModel.refreshConnectivity() }
 
     val photoFile = remember {
         File(context.cacheDir, "photo_${System.currentTimeMillis()}.jpg")
@@ -153,23 +152,14 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         }
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(scroll)
             .padding(20.dp)
     ) {
-        item {
         Text("النص ← صوت", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        // (Build 65: لافتة واضحة لما النت يقطع — الحزمة من غير نت هي اللي هتشتغل.)
-        if (!viewModel.isOnline) {
-            Text(
-                if (viewModel.isOfflinePackReady()) "📶 مفيش نت — هنستخدم الحزمة من غير نت (صوت ميرو — فصحى)"
-                else "📶 مفيش نت — الصوت هيطلع من صوت النظام لحد ما النت يرجع",
-                fontSize = 16.sp, fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
-        }
         Text(
             "النص يتنطق بصوت عربي طبيعي من Google. تقدر تكتب نص، أو تجيبه من ملف أو صورة أو من آخر تفريغ.",
             fontSize = 16.sp
@@ -250,8 +240,6 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             }
         }
 
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Text("الصوت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -314,7 +302,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         OutlinedButton(
             onClick = { voiceMenuExpanded = true },
             modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) { Text("الصوت المستخدم: ${viewModel.actualVoiceName()}", fontSize = 16.sp) }
+        ) { Text("الصوت المستخدم: ${viewModel.voiceName}", fontSize = 16.sp) }
         DropdownMenu(
             expanded = voiceMenuExpanded,
             onDismissRequest = { voiceMenuExpanded = false }
@@ -339,19 +327,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             "المزود: ${viewModel.voiceProviderLabel()}",
             fontSize = 15.sp
         )
-        // (Build 65: لو الصوت طلع من مزوّد غير المتوقع، التنبيه يبان بوضوح هنا
-        // مش في لافتة صغيرة بعد ما يخلص.)
-        if (viewModel.voiceFallbackNotice != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                viewModel.voiceFallbackNotice ?: "",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
 
-        }
-        item {
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = { viewModel.speak() },
@@ -427,8 +403,6 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("إيقاف ✕", fontSize = 16.sp) }
         }
 
-        }
-        item {
         if (!viewModel.isSpeaking && !viewModel.isExtracting && viewModel.hasGeneratedSpeech && viewModel.speakText.text.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
@@ -442,8 +416,6 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             Text(viewModel.speakStatus, fontSize = 16.sp)
         }
 
-        }
-        item {
         // (Build 54: البلوك ده بيظهر كمان لو فيه جزء مولّد بس من غير صوت كامل،
         // عشان زرار التشغيل والشريط يشتغلوا على الجزء المحفوظ.)
         // (Build 57: وبيظهر كمان أثناء التشغيل المباشر — زرار الإيقاف المؤقت
@@ -520,8 +492,6 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             }
         }
 
-        }
-        item {
         // (Build 55: الصوتيات — الصوت العادي والبودكاست في خانة لكل نوع،
         // توليد واحد ميمسحش التاني. التشغيل من هنا بيخلي الصوت ده الحالي
         // عشان «حمّل الصوت» و«حفظ في التطبيق» يشتغلوا عليه.)
@@ -612,8 +582,6 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             Text("«حمّل الصوت ⬇» و«حفظ في التطبيق» بيشتغلوا على آخر صوت شغّلته من القائمة.", fontSize = 14.sp)
         }
 
-        }
-        item {
         if (viewModel.apiKey.isBlank()) {
             Spacer(Modifier.height(20.dp))
             Text(
@@ -628,7 +596,6 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("روح للإعدادات", fontSize = 16.sp) }
         }
         Spacer(Modifier.height(24.dp))
-        }
     }
 }
 

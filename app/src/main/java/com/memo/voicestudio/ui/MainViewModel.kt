@@ -90,44 +90,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var voiceProvider by mutableStateOf(settings.voiceProvider)
         private set
-    /** (Build 60: حزمة "من غير نت" — مفعّلة من الإعدادات ولا لأ.) */
-    var offlinePackEnabled by mutableStateOf(settings.offlinePackEnabled)
-        private set
-    /** الحزمة متحمّلة على الموبايل (كل الموديلات موجودة وكاملة). */
-    var offlinePackDownloaded by mutableStateOf(false)
-        private set
-    /** الحزمة القديمة موجودة والجديدة لسه — محتاجة تحديث (Build 65). */
-    var offlineNeedsUpgrade by mutableStateOf(false)
-        private set
-    /** تحميل الحزمة شغال دلوقتي. */
-    var offlineDownloading by mutableStateOf(false)
-        private set
-    /** تقدّم التحميل 0..1. */
-    var offlineDownloadProgress by mutableStateOf(0f)
-        private set
-    /** رسالة حالة التحميل (بتتحدث مع كل خطوة). */
-    var offlineDownloadStatus by mutableStateOf<String?>(null)
-        private set
-    /** فيه إنترنت دلوقتي ولا لأ — بيتحدّث لما الشاشة تتفتح (Build 65). */
-    var isOnline by mutableStateOf(true)
-        private set
-    /** تنبيه لما الصوت يطلع من مزوّد غير اللي المستخدم متوقعه (Build 65). */
-    var voiceFallbackNotice by mutableStateOf<String?>(null)
-        private set
-    /** اقتراح اختيار صوت من غير نت بعد تحميل الحزمة — بيظهر مرة واحدة (Build 65). */
-    var showOfflineVoicePrompt by mutableStateOf(false)
-        private set
-    /** نتيجة زر «جرّب الصوت من غير نت» في الإعدادات (Build 65). */
-    var offlineVoiceTestResult by mutableStateOf<String?>(null)
-        private set
-    var isTestingOfflineVoice by mutableStateOf(false)
-        private set
-    /** كان توليد الصوت شغال في التحديث اللي فات ولا لأ — لكشف لحظة انتهائه (Build 65). */
-    private var wasSpeaking = false
-    /** مهمة تحميل الحزمة — بتتلغي لو المستخدم قفل الحزمة في النص. */
-    private var offlineDownloadJob: Job? = null
-    /** تحديث الحزمة القديمة اتحاول مرة واحدة في الجلسة دي (عشان ما يتعادش كل شاشة). */
-    private var offlineUpgradeAttemptedThisSession = false
     /** المزوّد اللي شغال فعليًا دلوقتي في التفريغ/الصوت (من الـ repo) — للعرض في الشاشة. */
     var activeTransProvider by mutableStateOf("")
         private set
@@ -268,165 +230,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settings.voiceProvider = value
     }
 
-    /** حزمة "من غير نت" جاهزة: مفعّلة والموديلات متحمّلة (جديدة أو قديمة). (Build 60) */
-    fun isOfflinePackReady(): Boolean =
-        offlinePackEnabled && repo.offlinePack.isUsable()
-
-    /** حدّث حالة النت (للّافتة «مفيش نت» في الشاشات) — بيتنده لما الشاشة تتفتح. (Build 65) */
-    fun refreshConnectivity() {
-        isOnline = repo.isOnline()
-    }
-
-    /** اسم الصوت الفعلي للعرض — من المزوّد اللي ولّد الصوت فعلاً، مش من الإعدادات.
-     *  (Build 65: كان بيعرض «Charon» حتى لما الصوت طالع من Piper من غير نت.) */
-    fun actualVoiceName(): String {
-        val provider = activeVoiceProvider.ifBlank { effectiveVoiceProvider() }
-        return GeminiRepository.actualVoiceDisplayName(provider, voiceName, gender, voiceTutSpeaker)
-    }
-
-    /** رسالة التنبيه لما الصوت الفعلي يختلف عن المتوقع، أو null لو مفيش مفاجأة. (Build 65) */
-    private fun fallbackNoticeFor(actualProvider: String): String? {
-        // من غير نت اللافتة بتشرح أصلاً إن الحزمة هي اللي شغالة — مفيش داعي لتنبيه تاني.
-        if (!isOnline) return null
-        val chosen = effectiveVoiceProvider()
-        if (actualProvider == chosen) return null
-        val actualName = GeminiRepository.providerDisplayName(actualProvider)
-        return when (actualProvider) {
-            "system", "offline" ->
-                "⚠️ الصوت طلع من «$actualName» مش بصوت «$voiceName» — لأن Gemini مش شغال دلوقتي (ليمت أو عطل)."
-            else -> if (chosen != "auto") {
-                "⚠️ الصوت طلع من «$actualName» مش من «${GeminiRepository.providerDisplayName(chosen)}» اللي اخترته — لأن المزود اللي اخترته مش شغال دلوقتي."
-            } else null
-        }
-    }
-
-    /** اختار صوت من غير نت بعد تحميل الحزمة (من الاقتراح اللي بيظهر مرة واحدة). (Build 65) */
-    fun chooseOfflineVoice() {
-        showOfflineVoicePrompt = false
-        saveVoiceProvider("offline")
-    }
-
-    /** اقفل اقتراح صوت من غير نت من غير ما تغيّر حاجة. (Build 65) */
-    fun dismissOfflineVoicePrompt() {
-        showOfflineVoicePrompt = false
-    }
-
-    /** «جرّب الصوت من غير نت» — بيولّد جملة قصيرة بـ Piper مباشرة (من غير سلسلة
-     *  بدائل)، فلو فشل يظهر الخطأ الحقيقي بدل ما يبدّل بصمت لمزوّد تاني. (Build 65) */
-    fun testOfflineVoice() {
-        if (isTestingOfflineVoice) return
-        if (!isOfflinePackReady()) {
-            offlineVoiceTestResult = "الحزمة مش متحمّلة — حمّلها الأول من فوق."
-            return
-        }
-        isTestingOfflineVoice = true
-        offlineVoiceTestResult = null
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val pcm = repo.offlinePack.speak("أهلاً، ده صوت من غير نت. لو سامعني كويس، الحزمة شغالة.")
-                val wavFile = File(getApplication<Application>().cacheDir, "offline-voice-test.wav")
-                wavFile.writeBytes(AudioUtils.pcmToWav(pcm, 24000))
-                withContext(Dispatchers.Main) {
-                    isTestingOfflineVoice = false
-                    offlineVoiceTestResult = "✔ شغال — ده صوت ميرو (من غير نت — فصحى)"
-                    playAudioFile(wavFile)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    isTestingOfflineVoice = false
-                    offlineVoiceTestResult = "الصوت من غير نت مش شغال: ${e.message ?: "خطأ غير معروف"}"
-                }
-            }
-        }
-    }
-
-    fun refreshOfflinePackStatus() {
-        offlinePackDownloaded = repo.offlinePack.isUsable()
-        offlineNeedsUpgrade = repo.offlinePack.needsUpgrade()
-        if (repo.offlinePack.isDownloaded()) offlineDownloadProgress = 1f
-        // (Build 65: لو الحزمة القديمة موجودة والجديدة لسه، ابدأ تحديثها
-        // تلقائي مرة واحدة في الجلسة — حوالي 240 ميجا تحميل مرة واحدة.)
-        if (offlinePackEnabled && offlineNeedsUpgrade && !offlineDownloading && !offlineUpgradeAttemptedThisSession) {
-            offlineUpgradeAttemptedThisSession = true
-            downloadOfflinePack()
-        }
-    }
-
-    fun saveOfflinePackEnabled(value: Boolean) {
-        if (value == offlinePackEnabled) return
-        offlinePackEnabled = value
-        settings.offlinePackEnabled = value
-        if (!value) {
-            offlineDownloadJob?.cancel()
-            offlineDownloading = false
-            // لو الصوت اليدوي كان "من غير نت"، رجّعه تلقائي.
-            if (voiceProvider == "offline") {
-                voiceProvider = "auto"
-                settings.voiceProvider = "auto"
-            }
-            settings.lastWorkingVoiceProvider = ""
-        } else if (!repo.offlinePack.isDownloaded()) {
-            downloadOfflinePack()
-        } else {
-            offlinePackDownloaded = true
-            offlineNeedsUpgrade = false
-            offlineDownloadProgress = 1f
-        }
-    }
-
-    /** تحميل موديلات الحزمة مرة واحدة — بيتنده تلقائي لما التفعيل يتفتح،
-     *  وبيكمّل من مكان ما وقف لو التحميل اتقطع. */
-    fun downloadOfflinePack() {
-        if (offlineDownloading) return
-        if (repo.offlinePack.isDownloaded()) {
-            offlinePackDownloaded = true
-            offlineNeedsUpgrade = false
-            offlineDownloadProgress = 1f
-            offlineDownloadStatus = "الحزمة متحمّلة وجاهزة ✔"
-            return
-        }
-        offlineDownloading = true
-        offlineDownloadStatus = "بنحمّل الحزمة…"
-        offlineDownloadJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                // تحديث الواجهة كل 1% بس — التقدّم بييجي مع كل 64 كيلو.
-                var lastShown = -1f
-                repo.offlinePack.download { downloaded, total, _ ->
-                    val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                    if (p - lastShown >= 0.01f || p >= 1f) {
-                        lastShown = p
-                        offlineDownloadProgress = p
-                        val doneMb = downloaded / (1024 * 1024)
-                        val totalMb = total / (1024 * 1024)
-                        offlineDownloadStatus = "بنحمّل الحزمة… $doneMb من $totalMb ميجا"
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    offlineDownloading = false
-                    offlinePackDownloaded = true
-                    offlineNeedsUpgrade = false
-                    offlineDownloadProgress = 1f
-                    offlineDownloadStatus = "الحزمة اتحمّلت وجاهزة ✔"
-                    // (Build 65: بعد أول تحميل ناجح، اقترح مرة واحدة اختيار
-                    // صوت من غير نت — من غير ما نغيّر اختيار المستخدم لوحده.)
-                    if (voiceProvider != "offline" && !settings.offlineVoicePromptShown) {
-                        settings.offlineVoicePromptShown = true
-                        showOfflineVoicePrompt = true
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    offlineDownloading = false
-                    offlineDownloadStatus = e.message ?: "التحميل وقف — جرّب تاني."
-                }
-            }
-        }
-    }
-
     fun saveOcrReader(value: String) {
         ocrReader = value
         settings.ocrReader = value
@@ -449,8 +252,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "azure" -> if (azureApiKey.isNotBlank()) "azure" else "auto"
         "elevenlabs" -> if (elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()) "elevenlabs" else "auto"
         "cartesia" -> if (cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()) "cartesia" else "auto"
-        // (Build 60: الصوت من غير نت — يدوي بس، ولازم الحزمة متحمّلة.)
-        "offline" -> if (isOfflinePackReady()) "offline" else "auto"
         // (Build 52: صوت النظام متاح دائمًا — من غير مفتاح.)
         "system" -> "system"
         else -> "auto"
@@ -578,7 +379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "podcast" -> "بودكاست (صوتين)"
             else -> "قراءة عادية"
         }
-        return "صوت $g — $l — $s (صوت: ${actualVoiceName()})"
+        return "صوت $g — $l — $s (صوت: $voiceName)"
     }
 
     fun testKey() {
@@ -754,28 +555,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var transResult by mutableStateOf("")
         private set
-    /** (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً — "fastconformer" أو "whisper".) */
-    var transOfflineEngine by mutableStateOf("")
-        private set
-    /** (Build 66: تنبيه لو FastConformer وقع وكمّلنا بـ Whisper الاحتياطي.) */
-    var transOfflineFallbackNotice by mutableStateOf<String?>(null)
-        private set
-    /** (Build 67: تشخيص فلتر الكلام من غير نت — عدد المقاطع ومدة الكلام،
-     *  ولو الفلتر مالقاش كلام وفرّغنا بنوافذ ثابتة.) */
-    var transOfflineVadSegments by mutableStateOf(0)
-        private set
-    var transOfflineVadSpeechSeconds by mutableStateOf(0f)
-        private set
-    var transOfflineVadEmptyFallback by mutableStateOf(false)
-        private set
-    /** (Build 68: باقي تشخيص التفريغ من غير نت — مستوى الصوت ومدة الملف
-     *  وعدد النوافذ اللي اتبعتت للموديل — بيتبيّن حتى لما التفريغ يفشل.) */
-    var transOfflineAudioRms by mutableStateOf(0f)
-        private set
-    var transOfflineDurationSeconds by mutableStateOf(0f)
-        private set
-    var transOfflineWindowsTried by mutableStateOf(0)
-        private set
     var sharedText by mutableStateOf("")
         private set
     var transSegmentCurrent by mutableStateOf(0)
@@ -801,11 +580,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     init {
-        // (Build 65: حالة النت عند الفتح — للّافتة «مفيش نت» في الشاشات.)
-        refreshConnectivity()
-        // (Build 65: لو الحزمة القديمة موجودة والجديدة لسه، ابدأ تحديثها
-        // تلقائي مرة واحدة في الجلسة — شوف refreshOfflinePackStatus.)
-        refreshOfflinePackStatus()
         // اختيار المزوّد اليدوي بيرجع "تلقائي" مع كل فتحة للتطبيق (طلب ميمو):
         // لو اختار مزوّد معيّن وقفل البرنامج، لما يرجع يلاقيه تلقائي مش ثابت على اختياره.
         if (transcriptionProvider != "auto" || voiceProvider != "auto" || ocrReader != "auto") {
@@ -844,17 +618,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transSegmentCurrent = state.currentSegment
                 transSegmentTotal = state.totalSegments
                 if (state.provider.isNotBlank()) activeTransProvider = state.provider
-                // (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً + تنبيه التبديل.)
-                if (state.offlineEngine.isNotBlank()) transOfflineEngine = state.offlineEngine
-                transOfflineFallbackNotice = state.offlineFallbackNotice
-                // (Build 67: تشخيص فلتر الكلام من غير نت.)
-                transOfflineVadSegments = state.offlineVadSegments
-                transOfflineVadSpeechSeconds = state.offlineVadSpeechSeconds
-                transOfflineVadEmptyFallback = state.offlineVadEmptyFallback
-                // (Build 68: باقي التشخيص — مستوى الصوت ومدة الملف وعدد النوافذ.)
-                transOfflineAudioRms = state.offlineAudioRms
-                transOfflineDurationSeconds = state.offlineDurationSeconds
-                transOfflineWindowsTried = state.offlineWindowsTried
                 if (state.result.isNotBlank()) {
                     transResult = state.result
                     sharedText = state.result
@@ -898,12 +661,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 speakChunkCurrent = state.currentChunk
                 speakChunkTotal = state.totalChunks
                 if (state.provider.isNotBlank()) activeVoiceProvider = state.provider
-                // (Build 65: لما توليد يخلص والصوت طلع من مزوّد غير المتوقع،
-                // بيّن ده بوضوح بدل اللافتة الصغيرة.)
-                if (wasSpeaking && !state.running && state.provider.isNotBlank()) {
-                    voiceFallbackNotice = fallbackNoticeFor(state.provider)
-                }
-                wasSpeaking = state.running
                 if (state.audioPath.isNotBlank()) {
                     onNewAudioFile(File(state.audioPath), state.kind)
                 }
@@ -942,17 +699,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transSegmentCurrent = 0
         transSegmentTotal = 0
         activeTransProvider = ""
-        // (Build 66: مسح محرك وتنبيه المهمة اللي فاتت.)
-        transOfflineEngine = ""
-        transOfflineFallbackNotice = null
-        // (Build 67: مسح تشخيص الفلتر بتاع المهمة اللي فاتت.)
-        transOfflineVadSegments = 0
-        transOfflineVadSpeechSeconds = 0f
-        transOfflineVadEmptyFallback = false
-        // (Build 68: مسح باقي التشخيص.)
-        transOfflineAudioRms = 0f
-        transOfflineDurationSeconds = 0f
-        transOfflineWindowsTried = 0
         isTranscribing = true
         // التفريغ بيشتغل في فورجراوند سيرفس عشان يكمّل في الخلفية.
         // لو السيرفس مقدرش يبدأ، نرجّع الحالة بدل ما الشاشة تفضل تلف على الفاضي.
@@ -993,17 +739,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transSegmentCurrent = 0
         transSegmentTotal = 0
         activeTransProvider = ""
-        // (Build 66: مسح محرك وتنبيه المهمة اللي فاتت.)
-        transOfflineEngine = ""
-        transOfflineFallbackNotice = null
-        // (Build 67: مسح تشخيص الفلتر بتاع المهمة اللي فاتت.)
-        transOfflineVadSegments = 0
-        transOfflineVadSpeechSeconds = 0f
-        transOfflineVadEmptyFallback = false
-        // (Build 68: مسح باقي التشخيص.)
-        transOfflineAudioRms = 0f
-        transOfflineDurationSeconds = 0f
-        transOfflineWindowsTried = 0
         isTranscribing = true
         linkJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1358,7 +1093,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 audioFile = null
                 activeVoiceProvider = ""
-                voiceFallbackNotice = null
                 speakStatus = "بنبدأ…"
                 // (Build 52: الاستكمال — حط النص المحفوظ في الخانة،
                 // وصفّر علامة الناقص عند بدء توليد جديد.)

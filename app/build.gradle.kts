@@ -29,8 +29,10 @@ android {
         applicationId = "com.memo.voicestudio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        // (Build 70: رجوع لكود Build 61 — versionCode مرفوع فوق كل النسخ
+        // اللي فاتت عشان النسخة دي تتثبت فوق Build 68 من غير مسح، والمفاتيح تفضل.)
+        versionCode = 70
+        versionName = "1.0.70"
     }
 
     // توقيع ثابت لكل النسخ (Build 24 وما بعدها): ملف keystore واحد محفوظ في
@@ -99,13 +101,6 @@ dependencies {
 
     // PDF text extraction (falls back to Gemini OCR when the PDF has no text layer)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-
-    // (Build 60: حزمة "من غير نت" — sherpa-onnx: تفريغ Whisper وصوت Piper
-    // بيشتغلوا على الموبايل من غير إنترنت. النسخة v1.12.29 مثبتة لأن ملف الـ AAR
-    // بتاعها موجود على JitPack، وv2.x لسه مش منشور هناك.)
-    implementation("com.github.k2-fsa:sherpa-onnx:v1.12.29")
-    // فك ملف صوت Piper المضغوط (tar.bz2) بعد تحميله.
-    implementation("org.apache.commons:commons-compress:1.26.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

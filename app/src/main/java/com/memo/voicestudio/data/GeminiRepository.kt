@@ -1,8 +1,6 @@
 package com.memo.voicestudio.data
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.graphics.Bitmap
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -34,7 +32,6 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -50,8 +47,8 @@ class ServiceOverloadedException : RateLimitException()
 /** رصيد المزوّد المجاني خلص — يُعامل مثل تجاوز الحد: التبديل للبديل. */
 class CreditExhaustedException(message: String) : Exception(message)
 
-/** المزوّد رفض الطلب أو حصله خطأ داخلي (400 أو 500 مثلاً) — يستاهل التبديل للمزوّد البديل زي الضغط تمامًا. (Build 68: open عشان OfflineTranscriptionFailure يورثه ويشيل التشخيص معاه.) */
-open class ProviderFailureException(message: String) : Exception(message)
+/** المزوّد رفض الطلب أو حصله خطأ داخلي (400 أو 500 مثلاً) — يستاهل التبديل للمزوّد البديل زي الضغط تمامًا. */
+class ProviderFailureException(message: String) : Exception(message)
 
 /** 429 من Gemini مع نوع الليمت معروف (من الـ quotaId في جسم الخطأ):
  *  perDay = ليمت النهارده خلص (مفيش فايدة من الانتظار)،
@@ -120,30 +117,8 @@ class GeminiRepository(private val context: Context) {
     // يدوي بس، مش في السلسلة التلقائية.)
     private val voiceTutTts = VoiceTutTts()
 
-    // (Build 60: حزمة "من غير نت" — sherpa-onnx: تفريغ Whisper وصوت Piper
-    // على الموبايل من غير إنترنت. التفريغ بديل تلقائي أخير لو الحزمة متحمّلة،
-    // والصوت يدوي بس (مش في السلسلة التلقائية) زي VoiceTuT.)
-    val offlinePack = OfflinePack(context, http)
-
     // (Build 54: عدّادات استهلاك المزودين — بتتعدّ بس لما الطلب ينجح فعلاً.)
     val usage = UsageStore(context)
-
-    /** فيه إنترنت فعلاً ولا لأ — ConnectivityManager + NetworkCapabilities.
-     *  (Build 65: مفيش نت = الحزمة من غير نت تتقدّم على السحابة، من غير ما
-     *  نستنى مهلة Gemini الـ 90 ثانية على الفاضي. لو الفحص نفسه فشل لأي سبب،
-     *  بنفترض فيه نت — السلوك القديم — عشان منكسرش حاجة شغالة.) */
-    fun isOnline(): Boolean {
-        return try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return true
-            val network = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } catch (e: Exception) {
-            true
-        }
-    }
 
     /**
      * تنفيذ طلب OkHttp قابل للإلغاء فعلاً — لما المستخدم يدوس "إيقاف" أثناء
@@ -180,7 +155,7 @@ class GeminiRepository(private val context: Context) {
         val GEMINI_TTS_MODELS = listOf(TTS_MODEL, TTS_MODEL_38, TTS_MODEL_38_LITE, TTS_MODEL_31)
         /** تاريخ البناء الحالي (YYYY-MM-DD) — يتحدّث مع كل نسخة جديدة، لأن رقم
          *  النسخة ثابت (versionCode 1) ومينفعش نعتمد عليه في كشف التحديثات. */
-        const val BUILD_DATE = "2026-12-03"
+        const val BUILD_DATE = "2026-12-01"
         const val VISION_MODEL = "gemini-3.8-flash"
         const val TEXT_MODEL = "gemini-3.8-flash"
         const val PODCAST_HOST_VOICE = "Zephyr"
@@ -240,31 +215,8 @@ class GeminiRepository(private val context: Context) {
             "cartesia" -> "Cartesia"
             "edge" -> "Edge TTS"
             "voicetut" -> "VoiceTuT"
-            // (Build 60: الصوت من غير نت — فصحى بلكنة أردنية، مش مصري.)
-            "offline" -> "من غير نت (فصحى)"
             "system" -> "صوت النظام"
             else -> provider
-        }
-
-        /** اسم الصوت الفعلي للعرض — لازم يطابق المزوّد اللي ولّد الصوت فعلاً،
-         *  مش الصوت المختار في الإعدادات. (Build 65: كان بيعرض «Charon» حتى
-         *  لما الصوت طالع من Piper من غير نت، لأن الاسم كان بيتقرأ من الإعدادات.) */
-        fun actualVoiceDisplayName(
-            provider: String,
-            voiceName: String,
-            gender: String,
-            voiceTutSpeaker: String = ""
-        ): String = when (provider) {
-            "offline" -> "ميرو (Piper — فصحى)"
-            "system" -> "صوت النظام"
-            "edge" -> if (gender == "male") "شاكر (Edge)" else "سلمى (Edge)"
-            "azure" -> if (gender == "male") "شاكر (Azure)" else "سلمى (Azure)"
-            "voicetut" -> VoiceTutTts.arabicNameOfSpeaker(
-                VoiceTutTts.resolveSpeaker(voiceTutSpeaker, gender)
-            ) + " (VoiceTuT)"
-            "elevenlabs" -> if (gender == "male") "ElevenLabs (راجل)" else "ElevenLabs (ست)"
-            "cartesia" -> if (gender == "male") "Cartesia (راجل)" else "Cartesia (ست)"
-            else -> voiceName.ifBlank { "Kore" }
         }
 
         /** كل الأصوات الرسمية الـ 30 مع وصفها الموثّق */
@@ -484,38 +436,18 @@ class GeminiRepository(private val context: Context) {
         // (Build 56: المفتاح التاني لكل مزود — بيتجرّب لو الأول خلّص ليمته.)
         apiKey2: String = "",
         groqApiKey2: String = "",
-        deepgramApiKey2: String = "",
-        // (Build 60: حزمة "من غير نت" مفعّلة من الإعدادات ولا لأ.)
-        offlineEnabled: Boolean = false,
-        // (Build 66: بيتنده لما التفريغ من غير نت يشتغل — بالمحرك اللي فرّغ
-        // فعلاً ("fastconformer" أو "whisper") ولو اتبدّل للبديل وسببه،
-        // عشان الواجهة تبيّن ده للمستخدم بدل التبديل الصامت.)
-        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null,
-        // (Build 67: بيتنده مع المحرك — بتشخيص فلتر الكلام: عدد مقاطع
-        // الكلام اللي الفلتر لقاها، وإجمالي مدة الكلام بالثواني، ولو
-        // الفلتر مالقاش كلام وفرّغنا بنوافذ ثابتة — للعرض في الواجهة.)
-        onOfflineDiagnostics: ((OfflinePack.OfflineDiagnostics) -> Unit)? = null
+        deepgramApiKey2: String = ""
     ): Result<String> {
-        val baseSttOrder = orderedProviders(
+        val sttOrder = orderedProviders(
             transcriptionProvider,
-            // (Build 60: التفريغ من غير نت بديل أخير تلقائي — بعد Gemini وGroq وDeepgram —
-            // لو الحزمة مفعّلة ومتحمّلة. بيشتغل حتى لو مفيش مفاتيح أصلاً.)
-            listOf("gemini", "groq", "deepgram", "offline")
+            listOf("gemini", "groq", "deepgram")
         ) { provider ->
             when (provider) {
                 "gemini" -> apiKey.isNotBlank() || apiKey2.isNotBlank()
                 "groq" -> groqApiKey.isNotBlank() || groqApiKey2.isNotBlank()
                 "deepgram" -> deepgramApiKey.isNotBlank() || deepgramApiKey2.isNotBlank()
-                "offline" -> offlineEnabled && offlinePack.isUsable()
                 else -> false
             }
-        }
-        // (Build 65: مفيش نت والحزمة جاهزة = التفريغ من غير نت أولاً، مش بديل
-        // أخير بعد ما السحابة تفشل — السحابة مش هتشتغل من غير نت أصلاً.)
-        val sttOrder = if (!isOnline() && offlineEnabled && offlinePack.isUsable()) {
-            listOf("offline")
-        } else {
-            baseSttOrder
         }
         if (sttOrder.isEmpty()) {
             return Result.failure(IllegalStateException("لا يوجد مفتاح — أدخل مفتاح Gemini من الإعدادات أولاً."))
@@ -564,13 +496,7 @@ class GeminiRepository(private val context: Context) {
                     // (Build 56: المفتاح التاني لكل مزود.)
                     apiKey2 = apiKey2,
                     groqApiKey2 = groqApiKey2,
-                    deepgramApiKey2 = deepgramApiKey2,
-                    // (Build 60: حزمة "من غير نت".)
-                    offlineEnabled = offlineEnabled,
-                    // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
-                    onOfflineEngine = onOfflineEngine,
-                    // (Build 67: تشخيص فلتر الكلام — للعرض في الواجهة.)
-                    onOfflineDiagnostics = onOfflineDiagnostics
+                    deepgramApiKey2 = deepgramApiKey2
                 )
                 out.append(text).append("\n")
             }
@@ -611,13 +537,7 @@ class GeminiRepository(private val context: Context) {
         // (Build 56: المفتاح التاني لكل مزود.)
         apiKey2: String = "",
         groqApiKey2: String = "",
-        deepgramApiKey2: String = "",
-        // (Build 60: حزمة "من غير نت".)
-        offlineEnabled: Boolean = false,
-        // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
-        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null,
-        // (Build 67: تشخيص فلتر الكلام — للعرض في الواجهة.)
-        onOfflineDiagnostics: ((OfflinePack.OfflineDiagnostics) -> Unit)? = null
+        deepgramApiKey2: String = ""
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -661,39 +581,6 @@ class GeminiRepository(private val context: Context) {
                                 if (originalFile != null) originalMime else audioMime,
                                 key
                             )
-                        }
-                    }
-                    // (Build 60: التفريغ من غير نت — Whisper على الموبايل نفسه.
-                    // بيشتغل من غير إنترنت ومن غير مفاتيح، بس أبطأ وأقل دقة من Gemini.)
-                    // (Build 66: النتيجة فيها المحرك اللي فرّغ فعلاً — بنبلّغ الواجهة
-                    // بيه، ولو FastConformer وقع وكمّلنا بـ Whisper بيتبيّن ده.)
-                    "offline" -> {
-                        if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments من غير نت…")
-                        try {
-                            val result = offlinePack.transcribeFile(seg)
-                            onOfflineEngine?.invoke(result.engine, result.usedFallback, result.fallbackReason)
-                            onOfflineDiagnostics?.invoke(
-                                OfflinePack.OfflineDiagnostics(
-                                    engine = result.engine,
-                                    vadSegments = result.vadSegments,
-                                    vadSpeechSeconds = result.vadSpeechSeconds,
-                                    vadEmptyFallback = result.vadEmptyFallback,
-                                    audioRms = result.audioRms,
-                                    totalDurationSeconds = result.totalDurationSeconds,
-                                    windowsTried = result.windowsTried,
-                                    usedFallback = result.usedFallback,
-                                    fallbackReason = result.fallbackReason
-                                )
-                            )
-                            result.text
-                        } catch (e: OfflinePack.OfflineTranscriptionFailure) {
-                            // (Build 68: التشخيص بيتبعت للواجهة حتى لما التفريغ
-                            // يفشل — قبل كده الكولباك كان بيتنادى بس بعد
-                            // النجاح، فالشاشة كانت بتخفي التشخيص في حالة
-                            // الفشل بالظبط، وهي الحالة اللي محتاجاه.)
-                            onOfflineEngine?.invoke(e.diagnostics.engine, e.diagnostics.usedFallback, e.diagnostics.fallbackReason)
-                            onOfflineDiagnostics?.invoke(e.diagnostics)
-                            throw e
                         }
                     }
                     else -> continue
@@ -1055,16 +942,14 @@ class GeminiRepository(private val context: Context) {
         cartesiaApiKey2: String = "",
         groqApiKey: String = "",
         groqApiKey2: String = "",
-        openRouterApiKey: String = "",
-        // (Build 60: حزمة "من غير نت" مفعّلة من الإعدادات ولا لأ.)
-        offlineEnabled: Boolean = false
+        openRouterApiKey: String = ""
     ): Result<File> {
         // في الوضع التلقائي: المزوّد اللي نجح آخر مرة يتجرّب الأول،
         // وبعده باقي المزوّدين بالترتيب الافتراضي. الاختيار اليدوي يفضل له الأولوية.
         val effectiveVoiceProvider = if (voiceProvider != "auto") voiceProvider
             else if (lastWorkingVoiceProvider in listOf("gemini", "edge", "azure", "elevenlabs", "cartesia")) lastWorkingVoiceProvider
             else "auto"
-        val baseVoiceOrder = orderedProviders(
+        val voiceOrder = orderedProviders(
             effectiveVoiceProvider,
             // (Build 53: ترتيب الصوت — Gemini (4 موديلات) وبعدين Edge، وبعدين Azure
             // (لو متظبط — مش متظبط عند ميمو) وبعدين ElevenLabs وCartesia، وآخر بديل صوت النظام.)
@@ -1072,10 +957,6 @@ class GeminiRepository(private val context: Context) {
             // يدويًا بيتحط الأول، وبعده باقي المزودين بالترتيب الافتراضي كبدائل.)
             if (effectiveVoiceProvider == "voicetut")
                 listOf("voicetut", "gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
-            // (Build 60: الصوت من غير نت يدوي بس — مش في السلسلة التلقائية؛ لما ميمو
-            // يختاره يدويًا بيتحط الأول، وبعده باقي المزودين بالترتيب الافتراضي كبدائل.)
-            else if (effectiveVoiceProvider == "offline")
-                listOf("offline", "gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
             else
                 listOf("gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
         ) { provider ->
@@ -1084,8 +965,6 @@ class GeminiRepository(private val context: Context) {
                 "edge" -> true
                 // (Build 58: VoiceTuT — صفحة تجربة HuggingFace، من غير مفتاح.)
                 "voicetut" -> true
-                // (Build 60: الصوت من غير نت — من غير مفتاح، بس لازم الحزمة متحمّلة.)
-                "offline" -> offlineEnabled && offlinePack.isUsable()
                 "azure" -> azureApiKey.isNotBlank()
                 "elevenlabs" -> elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()
                 "cartesia" -> cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()
@@ -1093,20 +972,6 @@ class GeminiRepository(private val context: Context) {
                 "system" -> true
                 else -> false
             }
-        }
-        // (Build 65: مفيش نت = السحابة مش هتشتغل، فالسلسلة تبقى الحزمة
-        // وبعدين صوت النظام بس — من غير ما نضيّع مهلة Gemini على الفاضي.
-        // ولو الحزمة مش جاهزة، يفضل صوت النظام لوحده.)
-        val voiceOrder = if (!isOnline()) {
-            orderedProviders(effectiveVoiceProvider, listOf("offline", "system")) { provider ->
-                when (provider) {
-                    "offline" -> offlineEnabled && offlinePack.isUsable()
-                    "system" -> true
-                    else -> false
-                }
-            }
-        } else {
-            baseVoiceOrder
         }
         if (voiceOrder.isEmpty()) {
             return Result.failure(IllegalStateException("لا يوجد مفتاح — أدخل مفتاح Gemini من الإعدادات أولاً."))
@@ -1117,14 +982,6 @@ class GeminiRepository(private val context: Context) {
         if (effectiveText.isBlank()) {
             return Result.failure(IllegalStateException("مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."))
         }
-        // (Build 66: لو الصوت المختار "من غير نت" والنت موجود، شكّل النص
-        // بـ Gemini مرة واحدة قبل التقطيع (متخزّن — نفس النص مبيتشكّلش
-        // مرتين) عشان espeak-ng ينطق الحروف صح. أي فشل بيرجع النص الأصلي.)
-        val speakText = if (effectiveVoiceProvider == "offline" && isOnline()) {
-            diacritizeForOfflineTts(effectiveText, keysFor(apiKey, apiKey2).firstOrNull().orEmpty())
-        } else {
-            effectiveText
-        }
         if (style == "podcast") {
             if (apiKey.isBlank() && apiKey2.isBlank()) {
                 return Result.failure(
@@ -1132,7 +989,7 @@ class GeminiRepository(private val context: Context) {
                 )
             }
             return generatePodcast(
-                speakText, languageCode, apiKey, onStatus,
+                effectiveText, languageCode, apiKey, onStatus,
                 azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
                 voiceOrder, onProvider, onProgress,
                 voiceName = voiceName, gender = gender, resumeState = resumeState,
@@ -1157,7 +1014,7 @@ class GeminiRepository(private val context: Context) {
                 if (cur.isNotEmpty() && cur[0] != p) liveOrder.set(listOf(p) + cur.filter { it != p })
                 onProviderSuccess?.invoke(p)
             }
-            val chunks = splitTextForTts(speakText, style, ttsChunkChars)
+            val chunks = splitTextForTts(effectiveText, style, ttsChunkChars)
             // (Build 52: الاستكمال — لو دي تكملة، نبدأ من المقطع اللي وقفنا عنده
             // مش من الأول؛ ولو الحالة مش مطابقة للنص، نبدأ من الأول.)
             var startIndex = if (resumeState != null && resumeState.total == chunks.size &&
@@ -1274,8 +1131,6 @@ class GeminiRepository(private val context: Context) {
                     // (Build 58: VoiceTuT — صوت مصري من صفحة التجربة، يدوي بس.)
                     // (Build 59: بالصوت المختار من الـ 19، أو افتراضي النوع لو مفيش اختيار.)
                     "voicetut" -> voiceTutTts.speakChunk(chunk, gender, voiceTutSpeaker).also { usage.recordVoiceTutRequest() }
-                    // (Build 60: الصوت من غير نت — Piper على الموبايل، فصحى بلكنة أردنية.)
-                    "offline" -> offlinePack.speak(chunk)
                     "azure" -> {
                         val azureVoice = if (gender == "male") AZURE_EG_MALE_VOICE else AZURE_EG_FEMALE_VOICE
                         speakChunkWithAzure(chunk, azureVoice, azureApiKey, azureRegion, style)
@@ -1345,26 +1200,7 @@ class GeminiRepository(private val context: Context) {
                     groqApiKey, groqApiKey2, openRouterApiKey, onStatus
                 )
             }
-            // (Build 66: لو الصوت المختار "من غير نت" والنت موجود، شكّل الحوار
-            // بـ Gemini مرة واحدة قبل التقطيع (متخزّن) عشان espeak-ng ينطق صح.
-            // أي فشل بيرجع الحوار الأصلي — التشكيل تحسين بس.)
-            val diacritizedScript = if (voiceOrder.firstOrNull() == "offline" && isOnline()) {
-                diacritizeForOfflineTts(script, keysFor(apiKey, apiKey2).firstOrNull().orEmpty())
-            } else {
-                script
-            }
-            // أمان: لو التشكيل بوّظ بادئات "Speaker1:"/"Speaker2:"، نرجع للأصلي
-            // (من غيرها تقسيم الحوار بيرجع فاضي والتوليد بيفشل).
-            val speakerLines = { s: String ->
-                s.lines().count {
-                    val t = it.trim()
-                    t.startsWith("Speaker1:") || t.startsWith("Speaker2:")
-                }
-            }
-            val speakScript =
-                if (diacritizedScript != script && speakerLines(diacritizedScript) < speakerLines(script)) script
-                else diacritizedScript
-            val chunks = splitPodcastScript(speakScript, ttsChunkChars)
+            val chunks = splitPodcastScript(script, ttsChunkChars)
             if (chunks.isEmpty()) {
                 throw IllegalStateException("مقدرناش نحوّل النص لحوار — جرّب نص أقصر أو أوضح.")
             }
@@ -1477,8 +1313,6 @@ class GeminiRepository(private val context: Context) {
                     // (Build 59: المقدّم هو الصوت المختار (أو ياسمين لو مفيش اختيار)،
                     // والضيف افتراضي النوع المعاكس للمقدّم.)
                     "voicetut" -> speakPodcastChunkWithVoiceTut(chunk, voiceTutSpeaker)
-                    // (Build 65: الصوت من غير نت للبودكاست — نفس صوت Piper للمقدّم والضيف.)
-                    "offline" -> offlinePack.speak(chunk)
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey, elevenLabsApiKey2)
                     "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey, cartesiaApiKey2)
@@ -1608,61 +1442,6 @@ class GeminiRepository(private val context: Context) {
                 }
             }
         }
-    }
-
-    /**
-     * تشكيل نص للصوت من غير نت (Build 66) — Gemini بيشكّل النص مرة واحدة
-     * (متخزّن في cacheDir بمفتاح hash النص، فالنص نفسه مبيتشكّلش مرتين)،
-     * عشان espeak-ng ينطق الحروف صح بدل ما يخمّن التشكيل.
-     * بيرجع النص الأصلي في كل حالات الفشل (مفيش مفتاح، نص أطول من 20000
-     * حرف، مهلة، رد فاضي، أو رد أقصر من نص النص الأصلي) — التشكيل تحسين
-     * بس، مش خطوة ممكن توقّف التوليد. الإلغاء من المستخدم بيعدّي زي ما هو.
-     */
-    private suspend fun diacritizeForOfflineTts(text: String, apiKey: String): String {
-        if (apiKey.isBlank() || text.length > 20000) return text
-        val hash = try {
-            MessageDigest.getInstance("SHA-256")
-                .digest(text.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-        } catch (ignored: Exception) {
-            return text
-        }
-        val cacheFile = File(context.cacheDir, "diacritize_$hash.txt")
-        try {
-            if (cacheFile.isFile) {
-                val cached = cacheFile.readText().trim()
-                if (cached.isNotBlank()) return cached
-            }
-        } catch (ignored: Exception) {
-        }
-        val diacritized = try {
-            withTimeoutOrNull(45_000) {
-                val prompt =
-                    "شكِّل النص العربي التالي تشكيلًا كاملًا صحيحًا باللغة العربية الفصحى، " +
-                        "مع الحفاظ على كل كلمة ومعناها وترتيبها وعلامات الترقيم. " +
-                        "أعد النص نفسه مشكولًا فقط، دون أي شرح أو إضافة أو حذف:\n\n$text"
-                val body = GenerateRequest(
-                    contents = listOf(Content(parts = listOf(Part(text = prompt))))
-                )
-                val resp = withContext(Dispatchers.IO) {
-                    api.generateContent(TEXT_MODEL, apiKey, body)
-                }
-                if (!resp.isSuccessful) return@withTimeoutOrNull null
-                resp.body()?.candidates?.firstOrNull()?.content?.parts
-                    ?.mapNotNull { it.text }
-                    ?.joinToString("")?.trim()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (ignored: Exception) {
-            null
-        } ?: return text
-        if (diacritized.isBlank() || diacritized.length < text.length / 2) return text
-        try {
-            cacheFile.writeText(diacritized)
-        } catch (ignored: Exception) {
-        }
-        return diacritized
     }
 
     private suspend fun generatePodcastScript(text: String, languageCode: String, apiKey: String): String {
