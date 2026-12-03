@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,9 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
     var linkText by remember { mutableStateOf("") }
     /** تأكيد مسح التفريغ المحفوظ («امسح؟» — تأكيد من خطوتين). (Build 57) */
     var confirmDeleteTranscription by remember { mutableStateOf(false) }
+
+    // (Build 65: حدّث حالة النت لما الشاشة تتفتح — للّافتة «مفيش نت».)
+    LaunchedEffect(Unit) { viewModel.refreshConnectivity() }
 
     fun handlePicked(uri: Uri?, defaultName: String) {
         if (uri == null) return
@@ -87,6 +91,15 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
     ) {
         Text("تفريغ الفيديو والصوت", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
+        // (Build 65: لافتة واضحة لما النت يقطع — الحزمة من غير نت هي اللي هتفرّغ.)
+        if (!viewModel.isOnline) {
+            Text(
+                if (viewModel.isOfflinePackReady()) "📶 مفيش نت — هنستخدم الحزمة من غير نت"
+                else "📶 مفيش نت — وحزمة «من غير نت» مش متحمّلة، فالتفريغ مش هيشتغل لحد ما النت يرجع",
+                fontSize = 16.sp, fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         Text(
             "اختار فيديو أو ملف صوتي، والتطبيق يحوّله لنص عربي دقيق باستخدام Gemini. الملف بيترفع على سيرفر Google للتفريغ بس.",
             fontSize = 16.sp

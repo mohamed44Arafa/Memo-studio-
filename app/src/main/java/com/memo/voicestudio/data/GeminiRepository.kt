@@ -1,6 +1,8 @@
 package com.memo.voicestudio.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.graphics.Bitmap
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -125,6 +127,23 @@ class GeminiRepository(private val context: Context) {
     // (Build 54: عدّادات استهلاك المزودين — بتتعدّ بس لما الطلب ينجح فعلاً.)
     val usage = UsageStore(context)
 
+    /** فيه إنترنت فعلاً ولا لأ — ConnectivityManager + NetworkCapabilities.
+     *  (Build 65: مفيش نت = الحزمة من غير نت تتقدّم على السحابة، من غير ما
+     *  نستنى مهلة Gemini الـ 90 ثانية على الفاضي. لو الفحص نفسه فشل لأي سبب،
+     *  بنفترض فيه نت — السلوك القديم — عشان منكسرش حاجة شغالة.) */
+    fun isOnline(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            true
+        }
+    }
+
     /**
      * تنفيذ طلب OkHttp قابل للإلغاء فعلاً — لما المستخدم يدوس "إيقاف" أثناء
      * التفريغ أو توليد الصوت، الطلب الشغال يتقطع فورًا بدل ما يستنى لحد ما
@@ -224,6 +243,27 @@ class GeminiRepository(private val context: Context) {
             "offline" -> "من غير نت (فصحى)"
             "system" -> "صوت النظام"
             else -> provider
+        }
+
+        /** اسم الصوت الفعلي للعرض — لازم يطابق المزوّد اللي ولّد الصوت فعلاً،
+         *  مش الصوت المختار في الإعدادات. (Build 65: كان بيعرض «Charon» حتى
+         *  لما الصوت طالع من Piper من غير نت، لأن الاسم كان بيتقرأ من الإعدادات.) */
+        fun actualVoiceDisplayName(
+            provider: String,
+            voiceName: String,
+            gender: String,
+            voiceTutSpeaker: String = ""
+        ): String = when (provider) {
+            "offline" -> "ميرو (Piper — فصحى)"
+            "system" -> "صوت النظام"
+            "edge" -> if (gender == "male") "شاكر (Edge)" else "سلمى (Edge)"
+            "azure" -> if (gender == "male") "شاكر (Azure)" else "سلمى (Azure)"
+            "voicetut" -> VoiceTutTts.arabicNameOfSpeaker(
+                VoiceTutTts.resolveSpeaker(voiceTutSpeaker, gender)
+            ) + " (VoiceTuT)"
+            "elevenlabs" -> if (gender == "male") "ElevenLabs (راجل)" else "ElevenLabs (ست)"
+            "cartesia" -> if (gender == "male") "Cartesia (راجل)" else "Cartesia (ست)"
+            else -> voiceName.ifBlank { "Kore" }
         }
 
         /** كل الأصوات الرسمية الـ 30 مع وصفها الموثّق */
@@ -447,7 +487,7 @@ class GeminiRepository(private val context: Context) {
         // (Build 60: حزمة "من غير نت" مفعّلة من الإعدادات ولا لأ.)
         offlineEnabled: Boolean = false
     ): Result<String> {
-        val sttOrder = orderedProviders(
+        val baseSttOrder = orderedProviders(
             transcriptionProvider,
             // (Build 60: التفريغ من غير نت بديل أخير تلقائي — بعد Gemini وGroq وDeepgram —
             // لو الحزمة مفعّلة ومتحمّلة. بيشتغل حتى لو مفيش مفاتيح أصلاً.)
@@ -457,9 +497,16 @@ class GeminiRepository(private val context: Context) {
                 "gemini" -> apiKey.isNotBlank() || apiKey2.isNotBlank()
                 "groq" -> groqApiKey.isNotBlank() || groqApiKey2.isNotBlank()
                 "deepgram" -> deepgramApiKey.isNotBlank() || deepgramApiKey2.isNotBlank()
-                "offline" -> offlineEnabled && offlinePack.isDownloaded()
+                "offline" -> offlineEnabled && offlinePack.isUsable()
                 else -> false
             }
+        }
+        // (Build 65: مفيش نت والحزمة جاهزة = التفريغ من غير نت أولاً، مش بديل
+        // أخير بعد ما السحابة تفشل — السحابة مش هتشتغل من غير نت أصلاً.)
+        val sttOrder = if (!isOnline() && offlineEnabled && offlinePack.isUsable()) {
+            listOf("offline")
+        } else {
+            baseSttOrder
         }
         if (sttOrder.isEmpty()) {
             return Result.failure(IllegalStateException("لا يوجد مفتاح — أدخل مفتاح Gemini من الإعدادات أولاً."))
@@ -973,7 +1020,7 @@ class GeminiRepository(private val context: Context) {
         val effectiveVoiceProvider = if (voiceProvider != "auto") voiceProvider
             else if (lastWorkingVoiceProvider in listOf("gemini", "edge", "azure", "elevenlabs", "cartesia")) lastWorkingVoiceProvider
             else "auto"
-        val voiceOrder = orderedProviders(
+        val baseVoiceOrder = orderedProviders(
             effectiveVoiceProvider,
             // (Build 53: ترتيب الصوت — Gemini (4 موديلات) وبعدين Edge، وبعدين Azure
             // (لو متظبط — مش متظبط عند ميمو) وبعدين ElevenLabs وCartesia، وآخر بديل صوت النظام.)
@@ -994,7 +1041,7 @@ class GeminiRepository(private val context: Context) {
                 // (Build 58: VoiceTuT — صفحة تجربة HuggingFace، من غير مفتاح.)
                 "voicetut" -> true
                 // (Build 60: الصوت من غير نت — من غير مفتاح، بس لازم الحزمة متحمّلة.)
-                "offline" -> offlineEnabled && offlinePack.isDownloaded()
+                "offline" -> offlineEnabled && offlinePack.isUsable()
                 "azure" -> azureApiKey.isNotBlank()
                 "elevenlabs" -> elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()
                 "cartesia" -> cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()
@@ -1002,6 +1049,20 @@ class GeminiRepository(private val context: Context) {
                 "system" -> true
                 else -> false
             }
+        }
+        // (Build 65: مفيش نت = السحابة مش هتشتغل، فالسلسلة تبقى الحزمة
+        // وبعدين صوت النظام بس — من غير ما نضيّع مهلة Gemini على الفاضي.
+        // ولو الحزمة مش جاهزة، يفضل صوت النظام لوحده.)
+        val voiceOrder = if (!isOnline()) {
+            orderedProviders(effectiveVoiceProvider, listOf("offline", "system")) { provider ->
+                when (provider) {
+                    "offline" -> offlineEnabled && offlinePack.isUsable()
+                    "system" -> true
+                    else -> false
+                }
+            }
+        } else {
+            baseVoiceOrder
         }
         if (voiceOrder.isEmpty()) {
             return Result.failure(IllegalStateException("لا يوجد مفتاح — أدخل مفتاح Gemini من الإعدادات أولاً."))
@@ -1345,6 +1406,8 @@ class GeminiRepository(private val context: Context) {
                     // (Build 59: المقدّم هو الصوت المختار (أو ياسمين لو مفيش اختيار)،
                     // والضيف افتراضي النوع المعاكس للمقدّم.)
                     "voicetut" -> speakPodcastChunkWithVoiceTut(chunk, voiceTutSpeaker)
+                    // (Build 65: الصوت من غير نت للبودكاست — نفس صوت Piper للمقدّم والضيف.)
+                    "offline" -> offlinePack.speak(chunk)
                     "azure" -> speakPodcastChunkWithAzure(chunk, azureApiKey, azureRegion)
                     "elevenlabs" -> speakPodcastChunkWithElevenLabs(chunk, elevenLabsApiKey, elevenLabsApiKey2)
                     "cartesia" -> speakPodcastChunkWithCartesia(chunk, cartesiaApiKey, cartesiaApiKey2)

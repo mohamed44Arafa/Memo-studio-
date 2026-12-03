@@ -67,6 +67,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         viewModel.refreshUsage()
         // (Build 60: حالة حزمة "من غير نت" — متحمّلة ولا لأ.)
         viewModel.refreshOfflinePackStatus()
+        // (Build 65: حالة النت — للّافتة «مفيش نت» والتبديل للحزمة.)
+        viewModel.refreshConnectivity()
     }
 
     LazyColumn(
@@ -549,7 +551,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Text("حزمة من غير نت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "تفريغ وصوت بيشتغلوا على موبايلك من غير إنترنت ومن غير ليمت يومي — بعد ما الموديلات تتحمّل مرة واحدة (حوالي 220 ميجا، الأفضل على الواي فاي). الصوت فصحى بلكنة أردنية مش مصري، والتفريغ من غير نت أبطأ وأقل دقة من Gemini.",
+            "تفريغ وصوت بيشتغلوا على موبايلك من غير إنترنت ومن غير ليمت يومي — بعد ما الموديلات تتحمّل مرة واحدة (حوالي 240 ميجا، الأفضل على الواي فاي). التفريغ بموديل FastConformer مدرّب على العربي، والصوت فصحى بصوت ميرو — مش مصري.",
             fontSize = 16.sp
         )
         Spacer(Modifier.height(12.dp))
@@ -569,7 +571,32 @@ fun SettingsScreen(viewModel: MainViewModel) {
             if (viewModel.offlinePackDownloaded) {
                 Text("الحزمة متحمّلة وجاهزة ✔", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Text("التفريغ من غير نت بيشتغل لوحده كبديل أخير لما النت يقطع أو الليمت يخلص. والصوت تقدر تختاره من «مزود الصوت» تحت.", fontSize = 14.sp)
+                Text("لو النت قطع، التفريغ والصوت هيشتغلوا من الحزمة لوحدهم من غير ما تعمل حاجة. والصوت تقدر تختاره من «مزود الصوت» تحت.", fontSize = 14.sp)
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { viewModel.testOfflineVoice() },
+                    enabled = !viewModel.isTestingOfflineVoice,
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) { Text("🔊 جرّب الصوت من غير نت", fontSize = 16.sp) }
+                if (viewModel.isTestingOfflineVoice) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("بنجرّب الصوت…", fontSize = 16.sp)
+                }
+                if (viewModel.offlineVoiceTestResult != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(viewModel.offlineVoiceTestResult ?: "", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+                // (Build 65: الحزمة القديمة موجودة والجديدة لسه — زر تحديث يدوي
+                // لو التحميل التلقائي ما اشتغلش أو وقف.)
+                if (viewModel.offlineNeedsUpgrade && !viewModel.offlineDownloading) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("في نسخة جديدة من الحزمة: تفريغ أدق للمصري وصوت ميرو بدل كريم — حوالي 240 ميجا تحميل مرة واحدة.", fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.downloadOfflinePack() },
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) { Text("⬆ حدّث الحزمة", fontSize = 16.sp) }
+                }
             } else {
                 if (viewModel.offlineDownloading) {
                     LinearProgressIndicator(
@@ -585,6 +612,23 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         onClick = { viewModel.downloadOfflinePack() },
                         modifier = Modifier.fillMaxWidth().height(52.dp)
                     ) { Text("حمّل الحزمة", fontSize = 16.sp) }
+                }
+            }
+            // (Build 65: اقتراح مرة واحدة بعد أول تحميل ناجح — اختيار صوت من غير نت،
+            // من غير ما نغيّر اختيار المستخدم لوحده.)
+            if (viewModel.showOfflineVoicePrompt) {
+                Spacer(Modifier.height(12.dp))
+                Text("الحزمة اتحمّلت ✔ — عايز الصوت يبقى «من غير نت» على طول؟", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.chooseOfflineVoice() },
+                        modifier = Modifier.weight(1f).height(52.dp)
+                    ) { Text("اختار صوت من غير نت", fontSize = 15.sp) }
+                    OutlinedButton(
+                        onClick = { viewModel.dismissOfflineVoicePrompt() },
+                        modifier = Modifier.weight(1f).height(52.dp)
+                    ) { Text("لأ، خلّيه زي ما هو", fontSize = 15.sp) }
                 }
             }
         }

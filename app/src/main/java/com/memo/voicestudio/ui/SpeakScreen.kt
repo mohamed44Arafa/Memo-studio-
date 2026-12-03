@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +53,9 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
     var voiceMenuExpanded by remember { mutableStateOf(false) }
     /** خانة الصوت اللي المستخدم أكّد مسحها («امسح؟» — تأكيد من خطوتين). (Build 57) */
     var confirmDeleteAudio by remember { mutableStateOf<String?>(null) }
+
+    // (Build 65: حدّث حالة النت لما الشاشة تتفتح — للّافتة «مفيش نت».)
+    LaunchedEffect(Unit) { viewModel.refreshConnectivity() }
 
     val photoFile = remember {
         File(context.cacheDir, "photo_${System.currentTimeMillis()}.jpg")
@@ -157,6 +161,15 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         item {
         Text("النص ← صوت", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
+        // (Build 65: لافتة واضحة لما النت يقطع — الحزمة من غير نت هي اللي هتشتغل.)
+        if (!viewModel.isOnline) {
+            Text(
+                if (viewModel.isOfflinePackReady()) "📶 مفيش نت — هنستخدم الحزمة من غير نت (صوت ميرو — فصحى)"
+                else "📶 مفيش نت — الصوت هيطلع من صوت النظام لحد ما النت يرجع",
+                fontSize = 16.sp, fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         Text(
             "النص يتنطق بصوت عربي طبيعي من Google. تقدر تكتب نص، أو تجيبه من ملف أو صورة أو من آخر تفريغ.",
             fontSize = 16.sp
@@ -301,7 +314,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         OutlinedButton(
             onClick = { voiceMenuExpanded = true },
             modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) { Text("الصوت المستخدم: ${viewModel.voiceName}", fontSize = 16.sp) }
+        ) { Text("الصوت المستخدم: ${viewModel.actualVoiceName()}", fontSize = 16.sp) }
         DropdownMenu(
             expanded = voiceMenuExpanded,
             onDismissRequest = { voiceMenuExpanded = false }
@@ -326,6 +339,16 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             "المزود: ${viewModel.voiceProviderLabel()}",
             fontSize = 15.sp
         )
+        // (Build 65: لو الصوت طلع من مزوّد غير المتوقع، التنبيه يبان بوضوح هنا
+        // مش في لافتة صغيرة بعد ما يخلص.)
+        if (viewModel.voiceFallbackNotice != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                viewModel.voiceFallbackNotice ?: "",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
 
         }
         item {

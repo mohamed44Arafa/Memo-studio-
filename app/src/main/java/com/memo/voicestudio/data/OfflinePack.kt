@@ -2,6 +2,7 @@ package com.memo.voicestudio.data
 
 import android.content.Context
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
@@ -9,6 +10,9 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,49 +27,75 @@ import java.io.FileOutputStream
 import java.io.IOException
 
 /**
- * حزمة "من غير نت" (Build 60 — sherpa-onnx، Apache-2.0):
+ * حزمة "من غير نت" (Build 65 — sherpa-onnx، Apache-2.0):
  * تفريغ وصوت عربي بيشتغلوا على الموبايل نفسه من غير إنترنت ومن غير ليمت يومي،
  * بعد ما الموديلات تتحمّل مرة واحدة من الإعدادات.
  *
- * - التفريغ: Whisper base متعدد اللغات (int8) — بيفهم العربي (فصحى ومصري
- *   كـ "ar")، بس دقته أقل من Gemini/Groq، والمقاطع الطويلة بتاخد وقت على الموبايل.
- * - الصوت: Piper بصوت ar_JO-kareem-medium — عربي فصحى بلكنة أردنية،
+ * - التفريغ: FastConformer (nvidia/stt_ar_fastconformer_hybrid_large_pcd_v1.0)
+ *   فرع CTC، int8 (krut42/voice-fastconformer-ar-ctc-int8 — 174 ميجا)، مدرّب على العربي وبيطلع
+ *   تشكيل وعلامات ترقيم. على قراءة عربية (FLEURS ar_eg) خطأه ~8-10%
+ *   مقابل ~50% لـ Whisper base، وعلى بودكاست مصري حقيقي ~31% من الكلمات
+ *   غلط (مقابل ~32% لـ Whisper Large-v3-Turbo) — يعني مفهوم بس مش دقيق
+ *   100% على المصري العامي. دي أحسن حاجة أوفلاين موجودة على الموبايل
+ *   النهاردة؛ الصوت المصري نفسه لسه أونلاين بس (Edge / VoiceTuT / Gemini).
+ *   قبله Silero VAD بيقسّم الصوت لمقاطع كلام (25 ثانية كحد أقصى للمقطع).
+ * - الصوت: Piper بصوت vits-piper-ar_JO-SA_miro_V2-high — فصحى بجودة عالية،
  *   مش مصري. بيتقال كده في الواجهة صراحة.
  *
  * الموديلات بتتحمّل من مصادرها الرسمية المجانية:
- * - Whisper base من HuggingFace (csukuangfj/sherpa-onnx-whisper-base)
+ * - FastConformer CTC من HuggingFace (krut42/voice-fastconformer-ar-ctc-int8)
+ *   وملف tokens.txt من (mah92/sherpa-onnx-nemo-ctc-ar-fastconformer-... — نفس
+ *   المفردات، 1025 توكن SentencePiece)
+ * - Silero VAD من إصدارات sherpa-onnx على GitHub (asr-models)
  * - Piper من إصدارات sherpa-onnx على GitHub (tts-models)
  * وبتتخزن في filesDir/offline-pack (بتفضل بعد تحديث التطبيق).
+ *
+ * ملحوظة: ملفات Whisper base وكريم القديمة (Build 60) مش بتتحمّل تاني،
+ * بس لو موجودة على الجهاز بتفضل شغالة كبديل احتياطي لو FastConformer
+ * ما اشتغلش لأي سبب — وبيتحذف صوت كريم بس بعد ما ميرو يتحمّل بنجاح.
  */
 class OfflinePack(context: Context, private val http: OkHttpClient) {
 
     companion object {
-        const val WHISPER_ENCODER_URL =
-            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-encoder.int8.onnx"
-        const val WHISPER_DECODER_URL =
-            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-decoder.int8.onnx"
-        const val WHISPER_TOKENS_URL =
-            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-tokens.txt"
+        const val FC_ORT_URL =
+            "https://huggingface.co/krut42/voice-fastconformer-ar-ctc-int8/resolve/main/model.int8.onnx"
+        const val FC_TOKENS_URL =
+            "https://huggingface.co/mah92/sherpa-onnx-nemo-ctc-ar-fastconformer-hybrid-large-pcd-v1.0-non-streaming-2024-12-25/resolve/main/tokens.txt"
+        const val VAD_URL =
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
         const val PIPER_TAR_URL =
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ar_JO-kareem-medium.tar.bz2"
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ar_JO-SA_miro_V2-high.tar.bz2"
 
         // الأحجام المتوقعة (بايت) — للتحقق إن الملف اتحمّل كامل مش ناقص.
+        const val FC_ORT_BYTES = 173_888_072L
+        const val FC_TOKENS_BYTES = 12_000L
+        const val FC_TOKENS_MIN_BYTES = 10_000L
+        const val VAD_BYTES = 643_854L
+        const val VAD_MIN_BYTES = 500_000L
+        const val PIPER_TAR_BYTES = 66_977_293L
+
+        // (قديم — Build 60: مش بيتحمّل تاني، بس بيتفحص للبديل الاحتياطي.)
         const val WHISPER_ENCODER_BYTES = 29_120_534L
         const val WHISPER_DECODER_BYTES = 130_672_026L
         const val WHISPER_TOKENS_BYTES = 816_730L
-        const val PIPER_TAR_BYTES = 67_177_830L
 
-        /** إجمالي التحميل مرة واحدة (تقريبي). */
-        const val TOTAL_BYTES = WHISPER_ENCODER_BYTES + WHISPER_DECODER_BYTES +
-            WHISPER_TOKENS_BYTES + PIPER_TAR_BYTES
-
-        const val PIPER_ONNX_NAME = "ar_JO-kareem-medium.onnx"
+        /** إجمالي تحميل الحزمة الجديدة مرة واحدة (تقريبي). */
+        const val TOTAL_BYTES = FC_ORT_BYTES + FC_TOKENS_BYTES +
+            VAD_BYTES + PIPER_TAR_BYTES
 
         /** المقطع الواحد للتفريغ من غير نت — أطول من كده الذاكرة بتتقل على الموبايل. */
         const val OFFLINE_SLICE_MS = 3L * 60L * 1000L
+
+        /** أقصى طول لمقطع كلام واحد من الـ VAD (FastConformer بيحب المقاطع القصيرة). */
+        const val VAD_MAX_SPEECH_SEC = 25f
+
+        /** لو الـ VAD مش متاح، المقاطع بتتقطّع نوافذ ثابتة بالطول ده (ثواني). */
+        const val VAD_FALLBACK_WINDOW_SEC = 25
     }
 
     private val baseDir = File(context.filesDir, "offline-pack")
+    private val asrDir = File(baseDir, "asr")
+    private val vadDir = File(baseDir, "vad")
     private val whisperDir = File(baseDir, "whisper")
     private val piperDir = File(baseDir, "piper")
     private val cacheDir = context.cacheDir
@@ -73,39 +103,74 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
     private fun fileOk(file: File, minBytes: Long): Boolean =
         file.isFile && file.length() >= minBytes
 
-    private fun piperModelDir(): File? {
+    /**
+     * ملف موديل Piper الحالي — ميرو أولاً، كريم القديم بديل، وأي ملف
+     * .onnx تاني أكبر واحد (عشان اسم الملف جوّا التار ممكن يختلف).
+     */
+    private fun piperModelFile(): File? {
         if (!piperDir.isDirectory) return null
-        // الملف بيتفك في مجلد vits-piper-ar_JO-kareem-medium — ندوّر عليه بدل ما نفترض اسمه.
-        val found = piperDir.walkTopDown()
-            .firstOrNull { it.isFile && it.name == PIPER_ONNX_NAME }?.parentFile
-        return found
+        val onnx = piperDir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".onnx") }.toList()
+        if (onnx.isEmpty()) return null
+        return onnx.firstOrNull { it.name.contains("miro", ignoreCase = true) }
+            ?: onnx.firstOrNull { it.name.contains("kareem", ignoreCase = true) }
+            ?: onnx.maxByOrNull { it.length() }
     }
 
-    /** الحزمة جاهزة للاستخدام من غير نت (كل الملفات موجودة وكاملة). */
-    fun isDownloaded(): Boolean {
-        if (!fileOk(File(whisperDir, "base-encoder.int8.onnx"), WHISPER_ENCODER_BYTES)) return false
-        if (!fileOk(File(whisperDir, "base-decoder.int8.onnx"), WHISPER_DECODER_BYTES)) return false
-        if (!fileOk(File(whisperDir, "base-tokens.txt"), WHISPER_TOKENS_BYTES / 2)) return false
-        val modelDir = piperModelDir() ?: return false
-        if (!fileOk(File(modelDir, PIPER_ONNX_NAME), 40_000_000L)) return false
+    private fun piperModelDir(): File? = piperModelFile()?.parentFile
+
+    private fun piperReady(): Boolean {
+        val modelFile = piperModelFile() ?: return false
+        val modelDir = modelFile.parentFile ?: return false
+        if (!fileOk(modelFile, 40_000_000L)) return false
         if (!File(modelDir, "tokens.txt").isFile) return false
         val espeak = File(modelDir, "espeak-ng-data")
         if (!espeak.isDirectory || (espeak.listFiles()?.isEmpty() != false)) return false
         return true
     }
 
-    /** حجم اللي اتحمّل فعلاً (للتقدم) — مجموع أحجام الملفات النهائية الموجودة. */
+    private fun miroReady(): Boolean =
+        piperModelFile()?.name?.contains("miro", ignoreCase = true) == true && piperReady()
+
+    /** ملفات FastConformer + VAD موجودة وكاملة. */
+    fun fcReady(): Boolean {
+        if (!fileOk(File(asrDir, "model.int8.onnx"), FC_ORT_BYTES)) return false
+        if (!fileOk(File(asrDir, "tokens.txt"), FC_TOKENS_MIN_BYTES)) return false
+        if (!fileOk(File(vadDir, "silero_vad.onnx"), VAD_MIN_BYTES)) return false
+        return true
+    }
+
+    /** ملفات Whisper base القديمة موجودة وكاملة (بديل احتياطي بس). */
+    fun whisperReady(): Boolean {
+        if (!fileOk(File(whisperDir, "base-encoder.int8.onnx"), WHISPER_ENCODER_BYTES)) return false
+        if (!fileOk(File(whisperDir, "base-decoder.int8.onnx"), WHISPER_DECODER_BYTES)) return false
+        if (!fileOk(File(whisperDir, "base-tokens.txt"), WHISPER_TOKENS_BYTES / 2)) return false
+        return true
+    }
+
+    /** الحزمة الجديدة كاملة (FastConformer + VAD + صوت ميرو). */
+    fun isDownloaded(): Boolean = fcReady() && miroReady()
+
+    /** الحزمة القديمة (Whisper + أي صوت Piper) موجودة — بديل احتياطي. */
+    fun hasLegacyPack(): Boolean = whisperReady() && piperReady()
+
+    /** في حزمة شغالة من غير نت — جديدة أو قديمة. */
+    fun isUsable(): Boolean = isDownloaded() || hasLegacyPack()
+
+    /** القديمة موجودة والجديدة لسه — محتاجة تحديث. */
+    fun needsUpgrade(): Boolean = hasLegacyPack() && !isDownloaded()
+
+    /** حجم اللي اتحمّل فعلاً من الحزمة الجديدة (للتقدم). */
     fun downloadedBytes(): Long {
         var total = 0L
         for (f in listOf(
-            File(whisperDir, "base-encoder.int8.onnx"),
-            File(whisperDir, "base-decoder.int8.onnx"),
-            File(whisperDir, "base-tokens.txt")
+            File(asrDir, "model.int8.onnx"),
+            File(asrDir, "tokens.txt"),
+            File(vadDir, "silero_vad.onnx")
         )) if (f.isFile) total += f.length()
-        val tar = File(baseDir, "piper.tar.bz2")
+        val tar = File(baseDir, "piper-miro.tar.bz2")
         if (tar.isFile) total += tar.length()
-        val modelDir = piperModelDir()
-        if (modelDir != null) {
+        if (miroReady()) {
             // بعد الفك، نحسب التار كامل (اتحمّل واتفك).
             total += PIPER_TAR_BYTES
         }
@@ -113,20 +178,22 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
     }
 
     /**
-     * تحميل الموديلات مرة واحدة (مع استكمال لو التحميل وقف في النص).
+     * تحميل موديلات الحزمة الجديدة مرة واحدة (مع استكمال لو التحميل وقف في النص).
      * onProgress(downloadedBytes, totalBytes, currentFileName) — بتتنده من ثريد الشبكة.
      * الإلغاء (من زر الإيقاف) بيوقف التحميل فورًا والملفات الناقصة بتتكمل بعدين.
+     * ملفات Whisper القديمة مش بتتحمّل — بتفضل كبديل بس لو موجودة.
      */
     suspend fun download(onProgress: (downloaded: Long, total: Long, file: String) -> Unit) {
         withContext(Dispatchers.IO) {
-            whisperDir.mkdirs()
+            asrDir.mkdirs()
+            vadDir.mkdirs()
             piperDir.mkdirs()
             var done = downloadedBytes()
             onProgress(done, TOTAL_BYTES, "")
             val jobs = listOf(
-                Triple(WHISPER_ENCODER_URL, File(whisperDir, "base-encoder.int8.onnx"), WHISPER_ENCODER_BYTES),
-                Triple(WHISPER_DECODER_URL, File(whisperDir, "base-decoder.int8.onnx"), WHISPER_DECODER_BYTES),
-                Triple(WHISPER_TOKENS_URL, File(whisperDir, "base-tokens.txt"), WHISPER_TOKENS_BYTES)
+                Triple(FC_ORT_URL, File(asrDir, "model.int8.onnx"), FC_ORT_BYTES),
+                Triple(FC_TOKENS_URL, File(asrDir, "tokens.txt"), FC_TOKENS_MIN_BYTES),
+                Triple(VAD_URL, File(vadDir, "silero_vad.onnx"), VAD_BYTES)
             )
             for ((url, dest, expected) in jobs) {
                 done += downloadFile(url, dest, expected) { chunk ->
@@ -134,21 +201,37 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                 }
                 onProgress(done, TOTAL_BYTES, dest.name)
             }
-            // صوت Piper: ملف مضغوط tar.bz2 بيتفك بعد التحميل (جواه الموديل + tokens + espeak-ng-data).
-            val tarFile = File(baseDir, "piper.tar.bz2")
-            if (piperModelDir() == null) {
+            // صوت Piper ميرو: ملف مضغوط tar.bz2 بيتفك بعد التحميل
+            // (جواه الموديل + tokens + espeak-ng-data).
+            val tarFile = File(baseDir, "piper-miro.tar.bz2")
+            if (!miroReady()) {
                 done += downloadFile(PIPER_TAR_URL, tarFile, PIPER_TAR_BYTES) { chunk ->
                     onProgress(done + chunk, TOTAL_BYTES, "صوت Piper")
                 }
                 onProgress(done, TOTAL_BYTES, "صوت Piper")
-                extractPiperTar(tarFile)
+                extractTar(tarFile, piperDir)
                 try { tarFile.delete() } catch (ignored: Exception) { }
+                // ميرو جاهز — امسح كريم القديم عشان نوفر ~67 ميجا.
+                deleteLegacyKareemDir()
             }
             onProgress(TOTAL_BYTES, TOTAL_BYTES, "")
             if (!isDownloaded()) {
                 throw ProviderFailureException("التحميل خلص بس في ملفات ناقصة — جرّب تاني.")
             }
         }
+    }
+
+    /** يمسح مجلد صوت كريم القديم بس (بعد ما ميرو يبقى جاهز). */
+    private fun deleteLegacyKareemDir() {
+        if (!miroReady()) return
+        if (!piperDir.isDirectory) return
+        piperDir.walkTopDown()
+            .filter { it.isFile && it.name.contains("kareem", ignoreCase = true) }
+            .mapNotNull { it.parentFile }
+            .distinct()
+            .forEach { dir ->
+                try { dir.deleteRecursively() } catch (ignored: Exception) { }
+            }
     }
 
     /** تحميل ملف واحد مع استكمال — بيرجّع حجم الملف الكامل بعد النداء ده.
@@ -205,14 +288,14 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         }
     }
 
-    private fun extractPiperTar(tarFile: File) {
+    private fun extractTar(tarFile: File, destDir: File) {
         try {
             TarArchiveInputStream(BZip2CompressorInputStream(BufferedInputStream(FileInputStream(tarFile)))).use { tar ->
                 var entry = tar.nextTarEntry
                 while (entry != null) {
                     // أمان: أي مسار فيه ".." يتساب (ملفات مضغوطة خبيثة ممكن تطلع برّه المجلد).
                     val name = entry.name.replace("..", "")
-                    val out = File(piperDir, name)
+                    val out = File(destDir, name)
                     if (entry.isDirectory) {
                         out.mkdirs()
                     } else {
@@ -229,7 +312,23 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
 
     // ---------------- التفريغ من غير نت ----------------
 
-    private fun newRecognizer(): OfflineRecognizer {
+    private fun newFastConformerRecognizer(): OfflineRecognizer {
+        val config = OfflineRecognizerConfig(
+            modelConfig = OfflineModelConfig(
+                nemo = OfflineNemoEncDecCtcModelConfig(
+                    model = File(asrDir, "model.int8.onnx").absolutePath
+                ),
+                tokens = File(asrDir, "tokens.txt").absolutePath,
+                numThreads = 2,
+                debug = false,
+                provider = "cpu"
+            )
+        )
+        return OfflineRecognizer(config = config)
+    }
+
+    /** (بديل احتياطي) Whisper base القديم — بيشتغل لو FastConformer ما اشتغلش. */
+    private fun newWhisperRecognizer(): OfflineRecognizer {
         val config = OfflineRecognizerConfig(
             modelConfig = OfflineModelConfig(
                 whisper = OfflineWhisperModelConfig(
@@ -247,12 +346,84 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         return OfflineRecognizer(config = config)
     }
 
+    /** إعادة عيّنة خطية بسيطة لـ 16kHz — الـ VAD بيشتغل على 16kHz بس. */
+    private fun resampleTo16k(samples: FloatArray, sampleRate: Int): FloatArray {
+        if (sampleRate == 16000) return samples
+        val ratio = sampleRate / 16000.0
+        val outLen = (samples.size / ratio).toInt().coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        for (i in out.indices) {
+            val pos = i * ratio
+            val idx = pos.toInt().coerceIn(0, samples.size - 1)
+            val frac = (pos - idx).toFloat()
+            val a = samples[idx]
+            val b = if (idx + 1 < samples.size) samples[idx + 1] else a
+            out[i] = a + (b - a) * frac
+        }
+        return out
+    }
+
+    /** تقطيع لنوافذ ثابتة — بديل لو الـ VAD مش متاح. */
+    private fun fixedWindows(samples: FloatArray, sampleRate: Int): List<FloatArray> {
+        val window = VAD_FALLBACK_WINDOW_SEC * sampleRate
+        if (samples.size <= window) return listOf(samples)
+        val out = ArrayList<FloatArray>()
+        var start = 0
+        while (start < samples.size) {
+            val end = minOf(start + window, samples.size)
+            out.add(samples.copyOfRange(start, end))
+            start = end
+        }
+        return out
+    }
+
+    /**
+     * تقسيم عينات 16kHz لمقاطع كلام بـ Silero VAD (25 ثانية كحد أقصى للمقطع).
+     * بيرجّع null لو الـ VAD مش متاح (ساعتها بنستخدم نوافذ ثابتة)،
+     * وقائمة فاضية لو مفيش كلام أصلاً في المقطع (صمت/موسيقى).
+     */
+    private fun vadSegments(samples16k: FloatArray): List<FloatArray>? {
+        val vadFile = File(vadDir, "silero_vad.onnx")
+        if (!fileOk(vadFile, VAD_MIN_BYTES)) return null
+        var vad: Vad? = null
+        try {
+            vad = Vad(config = VadModelConfig(
+                sileroVadModelConfig = SileroVadModelConfig(
+                    model = vadFile.absolutePath,
+                    threshold = 0.5f,
+                    minSilenceDuration = 0.5f,
+                    minSpeechDuration = 0.25f,
+                    windowSize = 512,
+                    maxSpeechDuration = VAD_MAX_SPEECH_SEC
+                ),
+                sampleRate = 16000,
+                numThreads = 1,
+                provider = "cpu"
+            ))
+            vad.acceptWaveform(samples16k)
+            vad.flush()
+            val out = ArrayList<FloatArray>()
+            while (!vad.empty()) {
+                val seg = vad.front()
+                vad.pop()
+                if (seg.samples.isNotEmpty()) out.add(seg.samples)
+            }
+            return out
+        } catch (e: Exception) {
+            return null
+        } finally {
+            try { vad?.release() } catch (ignored: Exception) { }
+        }
+    }
+
     /**
      * تفريغ ملف صوتي من غير نت — بيتقسّم لمقاطع 3 دقايق (عشان الذاكرة)،
-     * وكل مقطع بيتفرّغ لوحده والنص بيتجمّع في الآخر.
+     * وكل مقطع بيتقسّم لمقاطع كلام بالـ VAD وبيتفرّغ لوحده،
+     * والنص بيتجمّع في الآخر. FastConformer أولاً، ولو ما اشتغلش
+     * بنرجع لـ Whisper القديم لو ملفاته موجودة.
      */
     fun transcribeFile(file: File): String {
-        if (!isDownloaded()) throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
+        if (!isUsable()) throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
         val slices: List<File> = try {
             AudioUtils.splitAudioTrack(file, OFFLINE_SLICE_MS, cacheDir) ?: listOf(file)
         } catch (e: Exception) {
@@ -262,9 +433,19 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         var recognizer: OfflineRecognizer? = null
         try {
             recognizer = try {
-                newRecognizer()
+                if (fcReady()) newFastConformerRecognizer() else newWhisperRecognizer()
             } catch (e: Exception) {
-                throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت: ${e.message ?: ""}")
+                // FastConformer ما اشتغلش (مثلاً الملف مش متوافق مع النسخة دي)
+                // — نرجع لـ Whisper القديم لو موجود.
+                if (fcReady() && whisperReady()) {
+                    try {
+                        newWhisperRecognizer()
+                    } catch (e2: Exception) {
+                        throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت: ${e.message ?: ""}")
+                    }
+                } else {
+                    throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت: ${e.message ?: ""}")
+                }
             }
             val rec = recognizer
                 ?: throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت.")
@@ -277,17 +458,22 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                     throw ProviderFailureException("مش قادر أفك ترميز الملف ده من غير نت.")
                 }
                 if (decoded.samples.isEmpty()) continue
-                val stream = rec.createStream()
-                try {
-                    stream.acceptWaveform(decoded.samples, decoded.sampleRate)
-                    rec.decode(stream)
-                    val text = rec.getResult(stream).text.trim()
-                    if (text.isNotBlank()) {
-                        if (out.isNotEmpty()) out.append(" ")
-                        out.append(text)
+                val samples16k = resampleTo16k(decoded.samples, decoded.sampleRate)
+                val segments = vadSegments(samples16k) ?: fixedWindows(samples16k, 16000)
+                for (segment in segments) {
+                    if (segment.isEmpty()) continue
+                    val stream = rec.createStream()
+                    try {
+                        stream.acceptWaveform(segment, 16000)
+                        rec.decode(stream)
+                        val text = rec.getResult(stream).text.trim()
+                        if (text.isNotBlank()) {
+                            if (out.isNotEmpty()) out.append(" ")
+                            out.append(text)
+                        }
+                    } finally {
+                        try { stream.release() } catch (ignored: Exception) { }
                     }
-                } finally {
-                    try { stream.release() } catch (ignored: Exception) { }
                 }
             }
         } finally {
@@ -304,12 +490,14 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
     // ---------------- الصوت من غير نت ----------------
 
     private fun newTts(): OfflineTts {
-        val modelDir = piperModelDir()
+        val modelFile = piperModelFile()
+            ?: throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
+        val modelDir = modelFile.parentFile
             ?: throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
-                    model = File(modelDir, PIPER_ONNX_NAME).absolutePath,
+                    model = modelFile.absolutePath,
                     tokens = File(modelDir, "tokens.txt").absolutePath,
                     dataDir = File(modelDir, "espeak-ng-data").absolutePath
                 ),
@@ -327,7 +515,7 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
      * (صوت Piper الأصلي 22050Hz فبيتحوّل لـ 24kHz هنا).
      */
     fun speak(chunk: String): ByteArray {
-        if (!isDownloaded()) throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
+        if (!piperReady()) throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
         var tts: OfflineTts? = null
         try {
             tts = try {

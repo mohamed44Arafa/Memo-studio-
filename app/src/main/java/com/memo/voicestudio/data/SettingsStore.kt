@@ -140,6 +140,12 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("offline_pack_enabled", false)
         set(value) = prefs.edit().putBoolean("offline_pack_enabled", value).apply()
 
+    /** اتعرض اقتراح «اختار صوت من غير نت» بعد تحميل الحزمة ولا لسه (Build 65) —
+     *  بيظهر مرة واحدة بس بعد أول تحميل ناجح للحزمة. */
+    var offlineVoicePromptShown: Boolean
+        get() = prefs.getBoolean("offline_voice_prompt_shown", false)
+        set(value) = prefs.edit().putBoolean("offline_voice_prompt_shown", value).apply()
+
     /** عدد حروف مقطع الصوت الواحد (1500 / 2500 / 3500 / 5000) — الافتراضي 2500. (Build 53) */
     var ttsChunkChars: Int
         get() = prefs.getInt("tts_chunk_chars", 2500)
