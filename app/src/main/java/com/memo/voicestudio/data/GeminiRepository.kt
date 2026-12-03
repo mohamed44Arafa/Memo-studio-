@@ -34,6 +34,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -485,7 +486,11 @@ class GeminiRepository(private val context: Context) {
         groqApiKey2: String = "",
         deepgramApiKey2: String = "",
         // (Build 60: حزمة "من غير نت" مفعّلة من الإعدادات ولا لأ.)
-        offlineEnabled: Boolean = false
+        offlineEnabled: Boolean = false,
+        // (Build 66: بيتنده لما التفريغ من غير نت يشتغل — بالمحرك اللي فرّغ
+        // فعلاً ("fastconformer" أو "whisper") ولو اتبدّل للبديل وسببه،
+        // عشان الواجهة تبيّن ده للمستخدم بدل التبديل الصامت.)
+        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null
     ): Result<String> {
         val baseSttOrder = orderedProviders(
             transcriptionProvider,
@@ -557,7 +562,9 @@ class GeminiRepository(private val context: Context) {
                     groqApiKey2 = groqApiKey2,
                     deepgramApiKey2 = deepgramApiKey2,
                     // (Build 60: حزمة "من غير نت".)
-                    offlineEnabled = offlineEnabled
+                    offlineEnabled = offlineEnabled,
+                    // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
+                    onOfflineEngine = onOfflineEngine
                 )
                 out.append(text).append("\n")
             }
@@ -600,7 +607,9 @@ class GeminiRepository(private val context: Context) {
         groqApiKey2: String = "",
         deepgramApiKey2: String = "",
         // (Build 60: حزمة "من غير نت".)
-        offlineEnabled: Boolean = false
+        offlineEnabled: Boolean = false,
+        // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
+        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -648,9 +657,13 @@ class GeminiRepository(private val context: Context) {
                     }
                     // (Build 60: التفريغ من غير نت — Whisper على الموبايل نفسه.
                     // بيشتغل من غير إنترنت ومن غير مفاتيح، بس أبطأ وأقل دقة من Gemini.)
+                    // (Build 66: النتيجة فيها المحرك اللي فرّغ فعلاً — بنبلّغ الواجهة
+                    // بيه، ولو FastConformer وقع وكمّلنا بـ Whisper بيتبيّن ده.)
                     "offline" -> {
                         if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments من غير نت…")
-                        offlinePack.transcribeFile(seg)
+                        val result = offlinePack.transcribeFile(seg)
+                        onOfflineEngine?.invoke(result.engine, result.usedFallback, result.fallbackReason)
+                        result.text
                     }
                     else -> continue
                 }
@@ -1073,6 +1086,14 @@ class GeminiRepository(private val context: Context) {
         if (effectiveText.isBlank()) {
             return Result.failure(IllegalStateException("مفيش نص — اكتب نص أو استخرجه من ملف أو صورة أولاً."))
         }
+        // (Build 66: لو الصوت المختار "من غير نت" والنت موجود، شكّل النص
+        // بـ Gemini مرة واحدة قبل التقطيع (متخزّن — نفس النص مبيتشكّلش
+        // مرتين) عشان espeak-ng ينطق الحروف صح. أي فشل بيرجع النص الأصلي.)
+        val speakText = if (effectiveVoiceProvider == "offline" && isOnline()) {
+            diacritizeForOfflineTts(effectiveText, keysFor(apiKey, apiKey2).firstOrNull().orEmpty())
+        } else {
+            effectiveText
+        }
         if (style == "podcast") {
             if (apiKey.isBlank() && apiKey2.isBlank()) {
                 return Result.failure(
@@ -1080,7 +1101,7 @@ class GeminiRepository(private val context: Context) {
                 )
             }
             return generatePodcast(
-                effectiveText, languageCode, apiKey, onStatus,
+                speakText, languageCode, apiKey, onStatus,
                 azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
                 voiceOrder, onProvider, onProgress,
                 voiceName = voiceName, gender = gender, resumeState = resumeState,
@@ -1105,7 +1126,7 @@ class GeminiRepository(private val context: Context) {
                 if (cur.isNotEmpty() && cur[0] != p) liveOrder.set(listOf(p) + cur.filter { it != p })
                 onProviderSuccess?.invoke(p)
             }
-            val chunks = splitTextForTts(effectiveText, style, ttsChunkChars)
+            val chunks = splitTextForTts(speakText, style, ttsChunkChars)
             // (Build 52: الاستكمال — لو دي تكملة، نبدأ من المقطع اللي وقفنا عنده
             // مش من الأول؛ ولو الحالة مش مطابقة للنص، نبدأ من الأول.)
             var startIndex = if (resumeState != null && resumeState.total == chunks.size &&
@@ -1293,7 +1314,26 @@ class GeminiRepository(private val context: Context) {
                     groqApiKey, groqApiKey2, openRouterApiKey, onStatus
                 )
             }
-            val chunks = splitPodcastScript(script, ttsChunkChars)
+            // (Build 66: لو الصوت المختار "من غير نت" والنت موجود، شكّل الحوار
+            // بـ Gemini مرة واحدة قبل التقطيع (متخزّن) عشان espeak-ng ينطق صح.
+            // أي فشل بيرجع الحوار الأصلي — التشكيل تحسين بس.)
+            val diacritizedScript = if (voiceOrder.firstOrNull() == "offline" && isOnline()) {
+                diacritizeForOfflineTts(script, keysFor(apiKey, apiKey2).firstOrNull().orEmpty())
+            } else {
+                script
+            }
+            // أمان: لو التشكيل بوّظ بادئات "Speaker1:"/"Speaker2:"، نرجع للأصلي
+            // (من غيرها تقسيم الحوار بيرجع فاضي والتوليد بيفشل).
+            val speakerLines = { s: String ->
+                s.lines().count {
+                    val t = it.trim()
+                    t.startsWith("Speaker1:") || t.startsWith("Speaker2:")
+                }
+            }
+            val speakScript =
+                if (diacritizedScript != script && speakerLines(diacritizedScript) < speakerLines(script)) script
+                else diacritizedScript
+            val chunks = splitPodcastScript(speakScript, ttsChunkChars)
             if (chunks.isEmpty()) {
                 throw IllegalStateException("مقدرناش نحوّل النص لحوار — جرّب نص أقصر أو أوضح.")
             }
@@ -1537,6 +1577,61 @@ class GeminiRepository(private val context: Context) {
                 }
             }
         }
+    }
+
+    /**
+     * تشكيل نص للصوت من غير نت (Build 66) — Gemini بيشكّل النص مرة واحدة
+     * (متخزّن في cacheDir بمفتاح hash النص، فالنص نفسه مبيتشكّلش مرتين)،
+     * عشان espeak-ng ينطق الحروف صح بدل ما يخمّن التشكيل.
+     * بيرجع النص الأصلي في كل حالات الفشل (مفيش مفتاح، نص أطول من 20000
+     * حرف، مهلة، رد فاضي، أو رد أقصر من نص النص الأصلي) — التشكيل تحسين
+     * بس، مش خطوة ممكن توقّف التوليد. الإلغاء من المستخدم بيعدّي زي ما هو.
+     */
+    private suspend fun diacritizeForOfflineTts(text: String, apiKey: String): String {
+        if (apiKey.isBlank() || text.length > 20000) return text
+        val hash = try {
+            MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        } catch (ignored: Exception) {
+            return text
+        }
+        val cacheFile = File(context.cacheDir, "diacritize_$hash.txt")
+        try {
+            if (cacheFile.isFile) {
+                val cached = cacheFile.readText().trim()
+                if (cached.isNotBlank()) return cached
+            }
+        } catch (ignored: Exception) {
+        }
+        val diacritized = try {
+            withTimeoutOrNull(45_000) {
+                val prompt =
+                    "شكِّل النص العربي التالي تشكيلًا كاملًا صحيحًا باللغة العربية الفصحى، " +
+                        "مع الحفاظ على كل كلمة ومعناها وترتيبها وعلامات الترقيم. " +
+                        "أعد النص نفسه مشكولًا فقط، دون أي شرح أو إضافة أو حذف:\n\n$text"
+                val body = GenerateRequest(
+                    contents = listOf(Content(parts = listOf(Part(text = prompt))))
+                )
+                val resp = withContext(Dispatchers.IO) {
+                    api.generateContent(TEXT_MODEL, apiKey, body)
+                }
+                if (!resp.isSuccessful) return@withTimeoutOrNull null
+                resp.body()?.candidates?.firstOrNull()?.content?.parts
+                    ?.mapNotNull { it.text }
+                    ?.joinToString("")?.trim()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ignored: Exception) {
+            null
+        } ?: return text
+        if (diacritized.isBlank() || diacritized.length < text.length / 2) return text
+        try {
+            cacheFile.writeText(diacritized)
+        } catch (ignored: Exception) {
+        }
+        return diacritized
     }
 
     private suspend fun generatePodcastScript(text: String, languageCode: String, apiKey: String): String {

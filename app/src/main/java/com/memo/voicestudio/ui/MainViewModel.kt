@@ -754,6 +754,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var transResult by mutableStateOf("")
         private set
+    /** (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً — "fastconformer" أو "whisper".) */
+    var transOfflineEngine by mutableStateOf("")
+        private set
+    /** (Build 66: تنبيه لو FastConformer وقع وكمّلنا بـ Whisper الاحتياطي.) */
+    var transOfflineFallbackNotice by mutableStateOf<String?>(null)
+        private set
     var sharedText by mutableStateOf("")
         private set
     var transSegmentCurrent by mutableStateOf(0)
@@ -822,6 +828,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 transSegmentCurrent = state.currentSegment
                 transSegmentTotal = state.totalSegments
                 if (state.provider.isNotBlank()) activeTransProvider = state.provider
+                // (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً + تنبيه التبديل.)
+                if (state.offlineEngine.isNotBlank()) transOfflineEngine = state.offlineEngine
+                transOfflineFallbackNotice = state.offlineFallbackNotice
                 if (state.result.isNotBlank()) {
                     transResult = state.result
                     sharedText = state.result
@@ -909,6 +918,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transSegmentCurrent = 0
         transSegmentTotal = 0
         activeTransProvider = ""
+        // (Build 66: مسح محرك وتنبيه المهمة اللي فاتت.)
+        transOfflineEngine = ""
+        transOfflineFallbackNotice = null
         isTranscribing = true
         // التفريغ بيشتغل في فورجراوند سيرفس عشان يكمّل في الخلفية.
         // لو السيرفس مقدرش يبدأ، نرجّع الحالة بدل ما الشاشة تفضل تلف على الفاضي.
@@ -949,6 +961,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         transSegmentCurrent = 0
         transSegmentTotal = 0
         activeTransProvider = ""
+        // (Build 66: مسح محرك وتنبيه المهمة اللي فاتت.)
+        transOfflineEngine = ""
+        transOfflineFallbackNotice = null
         isTranscribing = true
         linkJob = viewModelScope.launch(Dispatchers.IO) {
             try {

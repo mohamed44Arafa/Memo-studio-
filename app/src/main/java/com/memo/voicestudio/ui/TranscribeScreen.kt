@@ -222,6 +222,23 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
             Text(viewModel.transStatus, fontSize = 16.sp)
         }
 
+        // (Build 66: المحرك اللي فرّغ فعلاً من غير نت — FastConformer أو Whisper —
+        // وتنبيه واضح لو FastConformer وقع وكمّلنا بالبديل، بدل التبديل الصامت.)
+        if (viewModel.transOfflineEngine.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "المحرّك: ${if (viewModel.transOfflineEngine == "fastconformer") "FastConformer" else "Whisper"}",
+                fontSize = 16.sp
+            )
+        }
+        if (viewModel.transOfflineFallbackNotice != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                viewModel.transOfflineFallbackNotice!!,
+                fontSize = 16.sp, fontWeight = FontWeight.Bold
+            )
+        }
+
         if (viewModel.transResult.isNotBlank()) {
             Spacer(Modifier.height(16.dp))
             Text("النص:", fontSize = 18.sp, fontWeight = FontWeight.Bold)

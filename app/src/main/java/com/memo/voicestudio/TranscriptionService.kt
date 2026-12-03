@@ -36,7 +36,11 @@ data class TranscriptionState(
     val totalSegments: Int = 0,
     val result: String = "",
     val error: String? = null,
-    val provider: String = ""
+    val provider: String = "",
+    // (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً — "fastconformer"
+    // أو "whisper" — وتنبيه لو FastConformer وقع وكمّلنا بالبديل.)
+    val offlineEngine: String = "",
+    val offlineFallbackNotice: String? = null
 )
 
 /**
@@ -269,6 +273,9 @@ class TranscriptionService : Service() {
     private var currentSpeechKind = "voice"
     private var currentSpeechResume = false
     private var currentFileName = ""
+    // (Build 66: محرك التفريغ من غير نت للمهمة الحالية + تنبيه التبديل للبديل.)
+    private var currentOfflineEngine = ""
+    private var currentOfflineFallbackNotice: String? = null
     private var currentStatus = "بنبدأ…"
     private var currentSegment = 0
     private var totalSegments = 0
@@ -346,12 +353,18 @@ class TranscriptionService : Service() {
             currentStatus = "بنبدأ…"
             currentSegment = 0
             totalSegments = 0
+            currentOfflineEngine = ""
+            currentOfflineFallbackNotice = null
             isFinished = false
 
             // لازم startForeground فورًا (قبل أي شغل شبكة) وإلا النظام يوقف السيرفس.
             startForeground(NOTIFICATION_ID, buildNotification())
             TranscriptionStore.update {
-                TranscriptionState(running = true, fileName = currentFileName, status = "بنبدأ…")
+                TranscriptionState(
+                    running = true, fileName = currentFileName, status = "بنبدأ…",
+                    // (Build 66: مسح محرك المهمة اللي فاتت — كل مهمة بتبيّن محركها.)
+                    offlineEngine = "", offlineFallbackNotice = null
+                )
             }
             transcribeJob = serviceScope.launch {
                 runTranscription(File(path), mimeType, startId)
@@ -390,7 +403,26 @@ class TranscriptionService : Service() {
                 groqApiKey2 = settings.groqApiKey2.trim(),
                 deepgramApiKey2 = settings.deepgramApiKey2.trim(),
                 // (Build 60: حزمة "من غير نت" — بديل أخير للتفريغ لو مفعّلة ومتحمّلة.)
-                offlineEnabled = settings.offlinePackEnabled
+                offlineEnabled = settings.offlinePackEnabled,
+                // (Build 66: المحرك اللي فرّغ فعلاً من غير نت — بيتسجّل في الحالة
+                // عشان الشاشة تبيّنه، ولو FastConformer وقع وكمّلنا بـ Whisper
+                // بيظهر تنبيه واضح بدل التبديل الصامت.)
+                onOfflineEngine = { engine, usedFallback, reason ->
+                    currentOfflineEngine = engine
+                    currentOfflineFallbackNotice = if (usedFallback) {
+                        "⚠️ محرك التفريغ FastConformer ما اشتغلش — كمّلنا بـ Whisper الاحتياطي" +
+                            (reason?.let { " ($it)" } ?: "") +
+                            ". النتيجة ممكن تبقى أقل دقة."
+                    } else {
+                        null
+                    }
+                    TranscriptionStore.update {
+                        it.copy(
+                            offlineEngine = engine,
+                            offlineFallbackNotice = currentOfflineFallbackNotice
+                        )
+                    }
+                }
             )
             result
                 .onSuccess { text ->
@@ -400,8 +432,14 @@ class TranscriptionService : Service() {
                     TranscriptionStore.saveResult(applicationContext, displayText)
                     // نتيجة جديدة غير محفوظة — الحفظ القديم كان للنص اللي قبله.
                     settings.isTranscriptionSaved = false
+                    // (Build 66: حالة الانتهاء بتبيّن المحرك اللي فرّغ فعلاً.)
+                    val engineSuffix = when (currentOfflineEngine) {
+                        "fastconformer" -> " (FastConformer)"
+                        "whisper" -> " (Whisper)"
+                        else -> ""
+                    }
                     TranscriptionStore.update {
-                        it.copy(running = false, status = "خلص التفريغ ✔", result = displayText)
+                        it.copy(running = false, status = "خلص التفريغ ✔$engineSuffix", result = displayText)
                     }
                     finishWithNotification("اكتمل التفريغ ✔", "اضغط لعرض النص")
                     delay(3000)

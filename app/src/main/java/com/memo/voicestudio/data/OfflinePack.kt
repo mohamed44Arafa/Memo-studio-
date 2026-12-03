@@ -40,7 +40,9 @@ import java.io.IOException
  *   النهاردة؛ الصوت المصري نفسه لسه أونلاين بس (Edge / VoiceTuT / Gemini).
  *   قبله Silero VAD بيقسّم الصوت لمقاطع كلام (25 ثانية كحد أقصى للمقطع).
  * - الصوت: Piper بصوت vits-piper-ar_JO-SA_miro_V2-high — فصحى بجودة عالية،
- *   مش مصري. بيتقال كده في الواجهة صراحة.
+ *   مش مصري. بيتقال كده في الواجهة صراحة. (Build 66: ميرو مش بيوقف عند
+ *   الترقيم أصلاً، فالنص بيتجهّز قبل التوليد — مصري → فصحى، تقسيم جمل
+ *   قصيرة، سرعة 0.85، و400 مللي صمت بين الجمل — شوف OfflineTextPrep.)
  *
  * الموديلات بتتحمّل من مصادرها الرسمية المجانية:
  * - FastConformer CTC من HuggingFace (krut42/voice-fastconformer-ar-ctc-int8)
@@ -88,6 +90,14 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
 
         /** أقصى طول لمقطع كلام واحد من الـ VAD (FastConformer بيحب المقاطع القصيرة). */
         const val VAD_MAX_SPEECH_SEC = 25f
+
+        /** (Build 66: سرعة صوت ميرو — 1.0 كانت سريعة ونفَس واحد من غير وقفات؛
+         *  0.85 أبطأ وأوضح، واتقاست على الجملة الثابتة قبل الشحن.) */
+        const val OFFLINE_TTS_SPEED = 0.85f
+
+        /** (Build 66: صمت حقيقي بين كل جملتين — ميرو مش بيوقف عند الترقيم
+         *  أصلاً، فالصمت ده هو الوقفة الوحيدة اللي هيسمعها المستخدم.) */
+        const val OFFLINE_SENTENCE_GAP_MS = 400
 
         /** لو الـ VAD مش متاح، المقاطع بتتقطّع نوافذ ثابتة بالطول ده (ثواني). */
         const val VAD_FALLBACK_WINDOW_SEC = 25
@@ -417,12 +427,28 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
     }
 
     /**
+     * نتيجة التفريغ من غير نت — مع المحرك اللي اشتغل فعلاً، عشان الواجهة
+     * تبيّن للمستخدم هو اتفرّغ بإيه. (Build 66: قبل كده كان التبديل
+     * لـ Whisper بيحصل بصمت، فالمستخدم ماكانش يعرف النص ده طالع منين.)
+     */
+    data class OfflineTranscriptionResult(
+        val text: String,
+        /** "fastconformer" أو "whisper" — المحرك اللي فرّغ فعلاً. */
+        val engine: String,
+        /** true لو FastConformer كان المفروض يشتغل بس وقع وكمّلنا بـ Whisper. */
+        val usedFallback: Boolean,
+        /** سبب التبديل للبديل (لو حصل) — بيظهر للمستخدم. */
+        val fallbackReason: String? = null
+    )
+
+    /**
      * تفريغ ملف صوتي من غير نت — بيتقسّم لمقاطع 3 دقايق (عشان الذاكرة)،
      * وكل مقطع بيتقسّم لمقاطع كلام بالـ VAD وبيتفرّغ لوحده،
      * والنص بيتجمّع في الآخر. FastConformer أولاً، ولو ما اشتغلش
-     * بنرجع لـ Whisper القديم لو ملفاته موجودة.
+     * بنرجع لـ Whisper القديم لو ملفاته موجودة — والتبديل ده بيتسجّل
+     * في النتيجة (مش بصمت) عشان الواجهة تبيّنه.
      */
-    fun transcribeFile(file: File): String {
+    fun transcribeFile(file: File): OfflineTranscriptionResult {
         if (!isUsable()) throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
         val slices: List<File> = try {
             AudioUtils.splitAudioTrack(file, OFFLINE_SLICE_MS, cacheDir) ?: listOf(file)
@@ -431,14 +457,30 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         }
         val out = StringBuilder()
         var recognizer: OfflineRecognizer? = null
+        // (Build 66: أي محرك اشتغل فعلاً — بيتسجّل في النتيجة عشان الواجهة
+        // تبيّنه، ولو FastConformer وقع وكمّلنا بـ Whisper يتسجّل التبديل
+        // وسببه، مش يتبدّل بصمت زي قبل كده.)
+        var engineUsed = "whisper"
+        var usedFallback = false
+        var fallbackReason: String? = null
         try {
             recognizer = try {
-                if (fcReady()) newFastConformerRecognizer() else newWhisperRecognizer()
+                if (fcReady()) {
+                    engineUsed = "fastconformer"
+                    newFastConformerRecognizer()
+                } else {
+                    // الحزمة القديمة بس (Whisper) — ده المحرك المتوقع هنا مش بديل.
+                    newWhisperRecognizer()
+                }
             } catch (e: Exception) {
                 // FastConformer ما اشتغلش (مثلاً الملف مش متوافق مع النسخة دي)
-                // — نرجع لـ Whisper القديم لو موجود.
+                // — نرجع لـ Whisper القديم لو موجود، ونسجّل التبديل وسببه.
                 if (fcReady() && whisperReady()) {
                     try {
+                        engineUsed = "whisper"
+                        usedFallback = true
+                        fallbackReason = e.message?.takeIf { it.isNotBlank() }
+                            ?: "تعذّر تشغيل FastConformer"
                         newWhisperRecognizer()
                     } catch (e2: Exception) {
                         throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت: ${e.message ?: ""}")
@@ -459,7 +501,23 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                 }
                 if (decoded.samples.isEmpty()) continue
                 val samples16k = resampleTo16k(decoded.samples, decoded.sampleRate)
-                val segments = vadSegments(samples16k) ?: fixedWindows(samples16k, 16000)
+                val rawSegments = vadSegments(samples16k) ?: fixedWindows(samples16k, 16000)
+                // (Build 66: قصّ إجباري لأي مقطع أطول من 25 ثانية — الـ VAD
+                // ممكن يرجّع كلام متواصل طويل، وFastConformer بيحب المقاطع القصيرة.)
+                val segments = ArrayList<FloatArray>()
+                val maxSegSamples = (VAD_MAX_SPEECH_SEC * 16000).toInt()
+                for (seg in rawSegments) {
+                    if (seg.size <= maxSegSamples) {
+                        segments.add(seg)
+                    } else {
+                        var start = 0
+                        while (start < seg.size) {
+                            val end = minOf(start + maxSegSamples, seg.size)
+                            segments.add(seg.copyOfRange(start, end))
+                            start = end
+                        }
+                    }
+                }
                 for (segment in segments) {
                     if (segment.isEmpty()) continue
                     val stream = rec.createStream()
@@ -484,7 +542,12 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                 }
             }
         }
-        return out.toString().trim()
+        return OfflineTranscriptionResult(
+            text = out.toString().trim(),
+            engine = engineUsed,
+            usedFallback = usedFallback,
+            fallbackReason = fallbackReason
+        )
     }
 
     // ---------------- الصوت من غير نت ----------------
@@ -513,9 +576,18 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
     /**
      * توليد صوت لمقطع نصي من غير نت — بيرجّع PCM خام 24kHz زي باقي المزودين
      * (صوت Piper الأصلي 22050Hz فبيتحوّل لـ 24kHz هنا).
+     *
+     * (Build 66 — إصلاح جودة ميرو الحقيقي، بعد ما اتقاس على الجملة الثابتة
+     * «أهلاً، ده صوت من غير نت…»: النسخة القديمة كانت توليد واحد بسرعة 1.0
+     * على النص الخام — 0 وقفات ≥0.2 ثانية ونفَس واحد متواصل. النسخة دي:
+     * النص بيتجهّز الأول (مصري → فصحى + ترقيم نهاية الجملة) وبيتقسّم جمل
+     * قصيرة (120 حرف كحد أقصى حتى لو مفيش ترقيم)، كل جملة بتتولد بسرعة
+     * 0.85، وبين كل جملتين 400 مللي صمت حقيقي في الـ PCM.)
      */
     fun speak(chunk: String): ByteArray {
         if (!piperReady()) throw ProviderFailureException("حزمة من غير نت مش متحمّلة — حمّلها من الإعدادات الأول.")
+        val sentences = OfflineTextPrep.prepareSentences(chunk)
+        if (sentences.isEmpty()) throw ProviderFailureException("مفيش نص — اكتب نص أولاً.")
         var tts: OfflineTts? = null
         try {
             tts = try {
@@ -525,16 +597,33 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
             }
             val engine = tts
                 ?: throw ProviderFailureException("مش قادر أشغّل الصوت من غير نت.")
-            val audio = try {
-                engine.generate(chunk, sid = 0, speed = 1.0f)
-            } catch (e: Exception) {
-                throw ProviderFailureException("الصوت من غير نت مقدرش ينطق المقطع ده.")
+            val parts = ArrayList<FloatArray>()
+            var sampleRate = 0
+            for (sentence in sentences) {
+                val audio = try {
+                    engine.generate(sentence, sid = 0, speed = OFFLINE_TTS_SPEED)
+                } catch (e: Exception) {
+                    throw ProviderFailureException("الصوت من غير نت مقدرش ينطق المقطع ده.")
+                }
+                if (audio.samples.isEmpty()) continue
+                sampleRate = audio.sampleRate
+                parts.add(audio.samples)
             }
-            if (audio.samples.isEmpty()) throw ProviderFailureException("الصوت من غير نت رجّع صوت فاضي.")
-            val shorts = ShortArray(audio.samples.size) { i ->
-                (audio.samples[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+            if (parts.isEmpty()) throw ProviderFailureException("الصوت من غير نت رجّع صوت فاضي.")
+            // تجميع الجمل مع صمت حقيقي بين كل جملتين (صفر = صمت في الـ PCM).
+            val gapSamples = (sampleRate * OFFLINE_SENTENCE_GAP_MS / 1000)
+            val total = parts.sumOf { it.size } + gapSamples * (parts.size - 1)
+            val combined = FloatArray(total)
+            var pos = 0
+            for ((i, part) in parts.withIndex()) {
+                part.copyInto(combined, pos)
+                pos += part.size
+                if (i < parts.size - 1) pos += gapSamples
             }
-            return AudioUtils.resamplePcm16MonoTo24k(shorts, audio.sampleRate)
+            val shorts = ShortArray(combined.size) { i ->
+                (combined[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+            return AudioUtils.resamplePcm16MonoTo24k(shorts, sampleRate)
         } finally {
             try { tts?.release() } catch (ignored: Exception) { }
         }
