@@ -490,7 +490,11 @@ class GeminiRepository(private val context: Context) {
         // (Build 66: بيتنده لما التفريغ من غير نت يشتغل — بالمحرك اللي فرّغ
         // فعلاً ("fastconformer" أو "whisper") ولو اتبدّل للبديل وسببه،
         // عشان الواجهة تبيّن ده للمستخدم بدل التبديل الصامت.)
-        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null
+        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null,
+        // (Build 67: بيتنده مع المحرك — بتشخيص فلتر الكلام: عدد مقاطع
+        // الكلام اللي الفلتر لقاها، وإجمالي مدة الكلام بالثواني، ولو
+        // الفلتر مالقاش كلام وفرّغنا بنوافذ ثابتة — للعرض في الواجهة.)
+        onOfflineDiagnostics: ((segments: Int, speechSeconds: Float, emptyFallback: Boolean) -> Unit)? = null
     ): Result<String> {
         val baseSttOrder = orderedProviders(
             transcriptionProvider,
@@ -564,7 +568,9 @@ class GeminiRepository(private val context: Context) {
                     // (Build 60: حزمة "من غير نت".)
                     offlineEnabled = offlineEnabled,
                     // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
-                    onOfflineEngine = onOfflineEngine
+                    onOfflineEngine = onOfflineEngine,
+                    // (Build 67: تشخيص فلتر الكلام — للعرض في الواجهة.)
+                    onOfflineDiagnostics = onOfflineDiagnostics
                 )
                 out.append(text).append("\n")
             }
@@ -609,7 +615,9 @@ class GeminiRepository(private val context: Context) {
         // (Build 60: حزمة "من غير نت".)
         offlineEnabled: Boolean = false,
         // (Build 66: المحرك اللي فرّغ فعلاً — للعرض في الواجهة.)
-        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null
+        onOfflineEngine: ((engine: String, usedFallback: Boolean, reason: String?) -> Unit)? = null,
+        // (Build 67: تشخيص فلتر الكلام — للعرض في الواجهة.)
+        onOfflineDiagnostics: ((segments: Int, speechSeconds: Float, emptyFallback: Boolean) -> Unit)? = null
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -663,6 +671,7 @@ class GeminiRepository(private val context: Context) {
                         if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments من غير نت…")
                         val result = offlinePack.transcribeFile(seg)
                         onOfflineEngine?.invoke(result.engine, result.usedFallback, result.fallbackReason)
+                        onOfflineDiagnostics?.invoke(result.vadSegments, result.vadSpeechSeconds, result.vadEmptyFallback)
                         result.text
                     }
                     else -> continue

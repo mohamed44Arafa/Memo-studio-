@@ -230,6 +230,20 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
                 "المحرّك: ${if (viewModel.transOfflineEngine == "fastconformer") "FastConformer" else "Whisper"}",
                 fontSize = 16.sp
             )
+            // (Build 67: تشخيص فلتر الكلام — عدد مقاطع الكلام اللي الفلتر
+            // لقاها ومدة الكلام، عشان لو النتيجة فاضية نعرف الفلتر لقى إيه.)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "مقاطع الكلام: ${viewModel.transOfflineVadSegments} • مدة الكلام: ${"%.1f".format(viewModel.transOfflineVadSpeechSeconds)} ث",
+                fontSize = 16.sp
+            )
+            if (viewModel.transOfflineVadEmptyFallback) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "⚠️ الفلتر مالقاش كلام واضح — فرّغنا الفيديو كله من غير فلتر.",
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold
+                )
+            }
         }
         if (viewModel.transOfflineFallbackNotice != null) {
             Spacer(Modifier.height(8.dp))

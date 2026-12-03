@@ -101,6 +101,17 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
 
         /** لو الـ VAD مش متاح، المقاطع بتتقطّع نوافذ ثابتة بالطول ده (ثواني). */
         const val VAD_FALLBACK_WINDOW_SEC = 25
+
+        /** (Build 67: حساسية فلتر الكلام — 0.5 كانت قاسية على الصوت المضغوط
+         *  والواطي، فالفلتر كان بيقول "مفيش كلام" على فيديوهات فيها كلام
+         *  فعلاً، والنتيجة كانت بتطلع فاضية. 0.32 ألين ولسه بيفلتر الصمت.) */
+        const val VAD_THRESHOLD = 0.32f
+
+        /** (Build 67: تطبيع الصوت الواطي قبل الفلتر والموديل — لو مستوى الصوت
+         *  أقل من كده بنعلّيه لحد المستوى ده، بحد أقصى 6 أضعاف، عشان
+         *  الفيديوهات الواطية متترميش. الصمت شبه التام مش بيتعلّى.) */
+        const val VAD_TARGET_RMS = 0.10f
+        const val VAD_MAX_GAIN = 6.0f
     }
 
     private val baseDir = File(context.filesDir, "offline-pack")
@@ -388,6 +399,25 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
     }
 
     /**
+     * (Build 67: تطبيع مستوى الصوت — بنعلّي الصوت الواطي لحد مستوى معقول
+     * قبل الفلتر والموديل، عشان الفيديوهات الواطية متترميش. بحد أقصى
+     * 6 أضعاف، والصمت شبه التام (RMS أقل من 0.001) بيتساب زي ما هو
+     * عشان ما نكبّرش الضوضاء. بيرجّع نفس المصفوفة لو الصوت كافي أصلاً.)
+     */
+    private fun normalizeLoudness(samples: FloatArray): FloatArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        for (s in samples) sumSq += (s * s).toDouble()
+        val rms = kotlin.math.sqrt(sumSq / samples.size)
+        if (rms >= VAD_TARGET_RMS || rms < 0.001) return samples
+        val gain = (VAD_TARGET_RMS / rms).toFloat().coerceAtMost(VAD_MAX_GAIN)
+        if (gain <= 1.0f) return samples
+        return FloatArray(samples.size) { i ->
+            (samples[i] * gain).coerceIn(-1.0f, 1.0f)
+        }
+    }
+
+    /**
      * تقسيم عينات 16kHz لمقاطع كلام بـ Silero VAD (25 ثانية كحد أقصى للمقطع).
      * بيرجّع null لو الـ VAD مش متاح (ساعتها بنستخدم نوافذ ثابتة)،
      * وقائمة فاضية لو مفيش كلام أصلاً في المقطع (صمت/موسيقى).
@@ -400,7 +430,7 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
             vad = Vad(config = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = vadFile.absolutePath,
-                    threshold = 0.5f,
+                    threshold = VAD_THRESHOLD,
                     minSilenceDuration = 0.5f,
                     minSpeechDuration = 0.25f,
                     windowSize = 512,
@@ -438,7 +468,14 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         /** true لو FastConformer كان المفروض يشتغل بس وقع وكمّلنا بـ Whisper. */
         val usedFallback: Boolean,
         /** سبب التبديل للبديل (لو حصل) — بيظهر للمستخدم. */
-        val fallbackReason: String? = null
+        val fallbackReason: String? = null,
+        /** (Build 67: تشخيص فلتر الكلام — عدد مقاطع الكلام اللي الفلتر
+         *  لقاها، وإجمالي مدة الكلام بالثواني — عشان الفشل الجاي يتشخّص
+         *  من سكرين شوت.) */
+        val vadSegments: Int = 0,
+        val vadSpeechSeconds: Float = 0f,
+        /** true لو الفلتر مالقاش أي كلام في مقطع وفرّغناه كله بنوافذ ثابتة. */
+        val vadEmptyFallback: Boolean = false
     )
 
     /**
@@ -463,6 +500,11 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
         var engineUsed = "whisper"
         var usedFallback = false
         var fallbackReason: String? = null
+        // (Build 67: تشخيص فلتر الكلام — بيتجمّع على كل المقاطع وبيترد
+        // في النتيجة عشان الواجهة تبيّنه.)
+        var totalVadSegments = 0
+        var totalVadSpeechSec = 0f
+        var vadEmptyFallback = false
         try {
             recognizer = try {
                 if (fcReady()) {
@@ -500,8 +542,21 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                     throw ProviderFailureException("مش قادر أفك ترميز الملف ده من غير نت.")
                 }
                 if (decoded.samples.isEmpty()) continue
-                val samples16k = resampleTo16k(decoded.samples, decoded.sampleRate)
-                val rawSegments = vadSegments(samples16k) ?: fixedWindows(samples16k, 16000)
+                val samples16k = normalizeLoudness(resampleTo16k(decoded.samples, decoded.sampleRate))
+                // (Build 67: إصلاح ثغرة "الفلتر مالقاش كلام" — لو الـ VAD شغال
+                // بس رجّع قائمة فاضية (مفيش كلام)، بنعامله زي "مش متاح"
+                // وبنفرّغ المقطع كله بنوافذ ثابتة، بدل ما النتيجة تطلع
+                // فاضية من غير ما الموديل يشوف أي صوت أصلاً. ده كان سبب
+                // رسالة "مفيش كلام واضح" على كل فيديو في Build 66.)
+                val vadResult = vadSegments(samples16k)
+                val rawSegments = if (vadResult.isNullOrEmpty()) {
+                    if (vadResult != null) vadEmptyFallback = true
+                    fixedWindows(samples16k, 16000)
+                } else {
+                    totalVadSegments += vadResult.size
+                    totalVadSpeechSec += vadResult.sumOf { it.size.toDouble() / 16000.0 }.toFloat()
+                    vadResult
+                }
                 // (Build 66: قصّ إجباري لأي مقطع أطول من 25 ثانية — الـ VAD
                 // ممكن يرجّع كلام متواصل طويل، وFastConformer بيحب المقاطع القصيرة.)
                 val segments = ArrayList<FloatArray>()
@@ -542,11 +597,21 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                 }
             }
         }
+        // (Build 67: نتيجة فاضية من غير نت عمرها ما تتعرض كنجاح — لو النص
+        // لسه فاضي بعد ما جرّبنا النوافذ الثابتة، بنرجّع خطأ حقيقي بدل
+        // رسالة "مفيش كلام واضح" اللي كانت بتخفي إن مفيش حاجة اتلقطت.)
+        val finalText = out.toString().trim()
+        if (finalText.isBlank()) {
+            throw ProviderFailureException("مفيش كلام اتلقط — جرّب فيديو صوته أعلى")
+        }
         return OfflineTranscriptionResult(
-            text = out.toString().trim(),
+            text = finalText,
             engine = engineUsed,
             usedFallback = usedFallback,
-            fallbackReason = fallbackReason
+            fallbackReason = fallbackReason,
+            vadSegments = totalVadSegments,
+            vadSpeechSeconds = totalVadSpeechSec,
+            vadEmptyFallback = vadEmptyFallback
         )
     }
 

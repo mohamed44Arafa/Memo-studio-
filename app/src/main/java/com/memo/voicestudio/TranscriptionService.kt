@@ -40,7 +40,13 @@ data class TranscriptionState(
     // (Build 66: محرك التفريغ من غير نت اللي اشتغل فعلاً — "fastconformer"
     // أو "whisper" — وتنبيه لو FastConformer وقع وكمّلنا بالبديل.)
     val offlineEngine: String = "",
-    val offlineFallbackNotice: String? = null
+    val offlineFallbackNotice: String? = null,
+    // (Build 67: تشخيص فلتر الكلام من غير نت — عدد مقاطع الكلام اللي
+    // الفلتر لقاها، وإجمالي مدة الكلام بالثواني، ولو الفلتر مالقاش كلام
+    // وفرّغنا بنوافذ ثابتة — عشان الشاشة تبيّنه.)
+    val offlineVadSegments: Int = 0,
+    val offlineVadSpeechSeconds: Float = 0f,
+    val offlineVadEmptyFallback: Boolean = false
 )
 
 /**
@@ -276,6 +282,9 @@ class TranscriptionService : Service() {
     // (Build 66: محرك التفريغ من غير نت للمهمة الحالية + تنبيه التبديل للبديل.)
     private var currentOfflineEngine = ""
     private var currentOfflineFallbackNotice: String? = null
+    private var currentOfflineVadSegments = 0
+    private var currentOfflineVadSpeechSeconds = 0f
+    private var currentOfflineVadEmptyFallback = false
     private var currentStatus = "بنبدأ…"
     private var currentSegment = 0
     private var totalSegments = 0
@@ -355,6 +364,9 @@ class TranscriptionService : Service() {
             totalSegments = 0
             currentOfflineEngine = ""
             currentOfflineFallbackNotice = null
+            currentOfflineVadSegments = 0
+            currentOfflineVadSpeechSeconds = 0f
+            currentOfflineVadEmptyFallback = false
             isFinished = false
 
             // لازم startForeground فورًا (قبل أي شغل شبكة) وإلا النظام يوقف السيرفس.
@@ -363,7 +375,9 @@ class TranscriptionService : Service() {
                 TranscriptionState(
                     running = true, fileName = currentFileName, status = "بنبدأ…",
                     // (Build 66: مسح محرك المهمة اللي فاتت — كل مهمة بتبيّن محركها.)
-                    offlineEngine = "", offlineFallbackNotice = null
+                    offlineEngine = "", offlineFallbackNotice = null,
+                    // (Build 67: مسح تشخيص الفلتر بتاع المهمة اللي فاتت.)
+                    offlineVadSegments = 0, offlineVadSpeechSeconds = 0f, offlineVadEmptyFallback = false
                 )
             }
             transcribeJob = serviceScope.launch {
@@ -420,6 +434,20 @@ class TranscriptionService : Service() {
                         it.copy(
                             offlineEngine = engine,
                             offlineFallbackNotice = currentOfflineFallbackNotice
+                        )
+                    }
+                },
+                // (Build 67: تشخيص فلتر الكلام من غير نت — بيتسجّل في الحالة
+                // عشان الشاشة تبيّنه.)
+                onOfflineDiagnostics = { segments, speechSeconds, emptyFallback ->
+                    currentOfflineVadSegments = segments
+                    currentOfflineVadSpeechSeconds = speechSeconds
+                    currentOfflineVadEmptyFallback = emptyFallback
+                    TranscriptionStore.update {
+                        it.copy(
+                            offlineVadSegments = segments,
+                            offlineVadSpeechSeconds = speechSeconds,
+                            offlineVadEmptyFallback = emptyFallback
                         )
                     }
                 }
