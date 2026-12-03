@@ -266,6 +266,8 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
             } catch (e: Exception) {
                 throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت: ${e.message ?: ""}")
             }
+            val rec = recognizer
+                ?: throw ProviderFailureException("مش قادر أشغّل التفريغ من غير نت.")
             for (slice in slices) {
                 val decoded = try {
                     PcmDecode.decodeToMonoFloat(slice)
@@ -275,11 +277,11 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
                     throw ProviderFailureException("مش قادر أفك ترميز الملف ده من غير نت.")
                 }
                 if (decoded.samples.isEmpty()) continue
-                val stream = recognizer.createStream()
+                val stream = rec.createStream()
                 try {
                     stream.acceptWaveform(decoded.samples, decoded.sampleRate)
-                    recognizer.decode(stream)
-                    val text = recognizer.getResult(stream).text.trim()
+                    rec.decode(stream)
+                    val text = rec.getResult(stream).text.trim()
                     if (text.isNotBlank()) {
                         if (out.isNotEmpty()) out.append(" ")
                         out.append(text)
@@ -333,8 +335,10 @@ class OfflinePack(context: Context, private val http: OkHttpClient) {
             } catch (e: Exception) {
                 throw ProviderFailureException("مش قادر أشغّل الصوت من غير نت: ${e.message ?: ""}")
             }
+            val engine = tts
+                ?: throw ProviderFailureException("مش قادر أشغّل الصوت من غير نت.")
             val audio = try {
-                tts.generate(chunk, sid = 0, speed = 1.0f)
+                engine.generate(chunk, sid = 0, speed = 1.0f)
             } catch (e: Exception) {
                 throw ProviderFailureException("الصوت من غير نت مقدرش ينطق المقطع ده.")
             }
