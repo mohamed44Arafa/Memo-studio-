@@ -90,6 +90,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var voiceProvider by mutableStateOf(settings.voiceProvider)
         private set
+    /** (Build 60: حزمة "من غير نت" — مفعّلة من الإعدادات ولا لأ.) */
+    var offlinePackEnabled by mutableStateOf(settings.offlinePackEnabled)
+        private set
+    /** الحزمة متحمّلة على الموبايل (كل الموديلات موجودة وكاملة). */
+    var offlinePackDownloaded by mutableStateOf(false)
+        private set
+    /** تحميل الحزمة شغال دلوقتي. */
+    var offlineDownloading by mutableStateOf(false)
+        private set
+    /** تقدّم التحميل 0..1. */
+    var offlineDownloadProgress by mutableStateOf(0f)
+        private set
+    /** رسالة حالة التحميل (بتتحدث مع كل خطوة). */
+    var offlineDownloadStatus by mutableStateOf<String?>(null)
+        private set
+    /** مهمة تحميل الحزمة — بتتلغي لو المستخدم قفل الحزمة في النص. */
+    private var offlineDownloadJob: Job? = null
     /** المزوّد اللي شغال فعليًا دلوقتي في التفريغ/الصوت (من الـ repo) — للعرض في الشاشة. */
     var activeTransProvider by mutableStateOf("")
         private set
@@ -230,6 +247,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settings.voiceProvider = value
     }
 
+    /** حزمة "من غير نت" جاهزة: مفعّلة والموديلات متحمّلة. (Build 60) */
+    fun isOfflinePackReady(): Boolean =
+        offlinePackEnabled && repo.offlinePack.isDownloaded()
+
+    fun refreshOfflinePackStatus() {
+        offlinePackDownloaded = repo.offlinePack.isDownloaded()
+        if (offlinePackDownloaded) offlineDownloadProgress = 1f
+    }
+
+    fun saveOfflinePackEnabled(value: Boolean) {
+        if (value == offlinePackEnabled) return
+        offlinePackEnabled = value
+        settings.offlinePackEnabled = value
+        if (!value) {
+            offlineDownloadJob?.cancel()
+            offlineDownloading = false
+            // لو الصوت اليدوي كان "من غير نت"، رجّعه تلقائي.
+            if (voiceProvider == "offline") {
+                voiceProvider = "auto"
+                settings.voiceProvider = "auto"
+            }
+            settings.lastWorkingVoiceProvider = ""
+        } else if (!repo.offlinePack.isDownloaded()) {
+            downloadOfflinePack()
+        } else {
+            offlinePackDownloaded = true
+            offlineDownloadProgress = 1f
+        }
+    }
+
+    /** تحميل موديلات الحزمة مرة واحدة — بيتنده تلقائي لما التفعيل يتفتح،
+     *  وبيكمّل من مكان ما وقف لو التحميل اتقطع. */
+    fun downloadOfflinePack() {
+        if (offlineDownloading) return
+        if (repo.offlinePack.isDownloaded()) {
+            offlinePackDownloaded = true
+            offlineDownloadProgress = 1f
+            offlineDownloadStatus = "الحزمة متحمّلة وجاهزة ✔"
+            return
+        }
+        offlineDownloading = true
+        offlineDownloadStatus = "بنحمّل الحزمة…"
+        offlineDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // تحديث الواجهة كل 1% بس — التقدّم بييجي مع كل 64 كيلو.
+                var lastShown = -1f
+                repo.offlinePack.download { downloaded, total, _ ->
+                    val p = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    if (p - lastShown >= 0.01f || p >= 1f) {
+                        lastShown = p
+                        offlineDownloadProgress = p
+                        val doneMb = downloaded / (1024 * 1024)
+                        val totalMb = total / (1024 * 1024)
+                        offlineDownloadStatus = "بنحمّل الحزمة… $doneMb من $totalMb ميجا"
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    offlineDownloading = false
+                    offlinePackDownloaded = true
+                    offlineDownloadProgress = 1f
+                    offlineDownloadStatus = "الحزمة اتحمّلت وجاهزة ✔"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    offlineDownloading = false
+                    offlineDownloadStatus = e.message ?: "التحميل وقف — جرّب تاني."
+                }
+            }
+        }
+    }
+
     fun saveOcrReader(value: String) {
         ocrReader = value
         settings.ocrReader = value
@@ -252,6 +342,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "azure" -> if (azureApiKey.isNotBlank()) "azure" else "auto"
         "elevenlabs" -> if (elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()) "elevenlabs" else "auto"
         "cartesia" -> if (cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()) "cartesia" else "auto"
+        // (Build 60: الصوت من غير نت — يدوي بس، ولازم الحزمة متحمّلة.)
+        "offline" -> if (isOfflinePackReady()) "offline" else "auto"
         // (Build 52: صوت النظام متاح دائمًا — من غير مفتاح.)
         "system" -> "system"
         else -> "auto"

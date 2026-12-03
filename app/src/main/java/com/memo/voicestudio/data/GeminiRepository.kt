@@ -117,6 +117,11 @@ class GeminiRepository(private val context: Context) {
     // يدوي بس، مش في السلسلة التلقائية.)
     private val voiceTutTts = VoiceTutTts()
 
+    // (Build 60: حزمة "من غير نت" — sherpa-onnx: تفريغ Whisper وصوت Piper
+    // على الموبايل من غير إنترنت. التفريغ بديل تلقائي أخير لو الحزمة متحمّلة،
+    // والصوت يدوي بس (مش في السلسلة التلقائية) زي VoiceTuT.)
+    val offlinePack = OfflinePack(context, http)
+
     // (Build 54: عدّادات استهلاك المزودين — بتتعدّ بس لما الطلب ينجح فعلاً.)
     val usage = UsageStore(context)
 
@@ -155,7 +160,7 @@ class GeminiRepository(private val context: Context) {
         val GEMINI_TTS_MODELS = listOf(TTS_MODEL, TTS_MODEL_38, TTS_MODEL_38_LITE, TTS_MODEL_31)
         /** تاريخ البناء الحالي (YYYY-MM-DD) — يتحدّث مع كل نسخة جديدة، لأن رقم
          *  النسخة ثابت (versionCode 1) ومينفعش نعتمد عليه في كشف التحديثات. */
-        const val BUILD_DATE = "2026-12-01"
+        const val BUILD_DATE = "2026-12-03"
         const val VISION_MODEL = "gemini-3.8-flash"
         const val TEXT_MODEL = "gemini-3.8-flash"
         const val PODCAST_HOST_VOICE = "Zephyr"
@@ -215,6 +220,8 @@ class GeminiRepository(private val context: Context) {
             "cartesia" -> "Cartesia"
             "edge" -> "Edge TTS"
             "voicetut" -> "VoiceTuT"
+            // (Build 60: الصوت من غير نت — فصحى بلكنة أردنية، مش مصري.)
+            "offline" -> "من غير نت (فصحى)"
             "system" -> "صوت النظام"
             else -> provider
         }
@@ -436,16 +443,21 @@ class GeminiRepository(private val context: Context) {
         // (Build 56: المفتاح التاني لكل مزود — بيتجرّب لو الأول خلّص ليمته.)
         apiKey2: String = "",
         groqApiKey2: String = "",
-        deepgramApiKey2: String = ""
+        deepgramApiKey2: String = "",
+        // (Build 60: حزمة "من غير نت" مفعّلة من الإعدادات ولا لأ.)
+        offlineEnabled: Boolean = false
     ): Result<String> {
         val sttOrder = orderedProviders(
             transcriptionProvider,
-            listOf("gemini", "groq", "deepgram")
+            // (Build 60: التفريغ من غير نت بديل أخير تلقائي — بعد Gemini وGroq وDeepgram —
+            // لو الحزمة مفعّلة ومتحمّلة. بيشتغل حتى لو مفيش مفاتيح أصلاً.)
+            listOf("gemini", "groq", "deepgram", "offline")
         ) { provider ->
             when (provider) {
                 "gemini" -> apiKey.isNotBlank() || apiKey2.isNotBlank()
                 "groq" -> groqApiKey.isNotBlank() || groqApiKey2.isNotBlank()
                 "deepgram" -> deepgramApiKey.isNotBlank() || deepgramApiKey2.isNotBlank()
+                "offline" -> offlineEnabled && offlinePack.isDownloaded()
                 else -> false
             }
         }
@@ -496,7 +508,9 @@ class GeminiRepository(private val context: Context) {
                     // (Build 56: المفتاح التاني لكل مزود.)
                     apiKey2 = apiKey2,
                     groqApiKey2 = groqApiKey2,
-                    deepgramApiKey2 = deepgramApiKey2
+                    deepgramApiKey2 = deepgramApiKey2,
+                    // (Build 60: حزمة "من غير نت".)
+                    offlineEnabled = offlineEnabled
                 )
                 out.append(text).append("\n")
             }
@@ -537,7 +551,9 @@ class GeminiRepository(private val context: Context) {
         // (Build 56: المفتاح التاني لكل مزود.)
         apiKey2: String = "",
         groqApiKey2: String = "",
-        deepgramApiKey2: String = ""
+        deepgramApiKey2: String = "",
+        // (Build 60: حزمة "من غير نت".)
+        offlineEnabled: Boolean = false
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
@@ -582,6 +598,12 @@ class GeminiRepository(private val context: Context) {
                                 key
                             )
                         }
+                    }
+                    // (Build 60: التفريغ من غير نت — Whisper على الموبايل نفسه.
+                    // بيشتغل من غير إنترنت ومن غير مفاتيح، بس أبطأ وأقل دقة من Gemini.)
+                    "offline" -> {
+                        if (lastFailure == null) onStatus("بنفرّغ الجزء $segmentIndex من $totalSegments من غير نت…")
+                        offlinePack.transcribeFile(seg)
                     }
                     else -> continue
                 }
@@ -942,7 +964,9 @@ class GeminiRepository(private val context: Context) {
         cartesiaApiKey2: String = "",
         groqApiKey: String = "",
         groqApiKey2: String = "",
-        openRouterApiKey: String = ""
+        openRouterApiKey: String = "",
+        // (Build 60: حزمة "من غير نت" مفعّلة من الإعدادات ولا لأ.)
+        offlineEnabled: Boolean = false
     ): Result<File> {
         // في الوضع التلقائي: المزوّد اللي نجح آخر مرة يتجرّب الأول،
         // وبعده باقي المزوّدين بالترتيب الافتراضي. الاختيار اليدوي يفضل له الأولوية.
@@ -957,6 +981,10 @@ class GeminiRepository(private val context: Context) {
             // يدويًا بيتحط الأول، وبعده باقي المزودين بالترتيب الافتراضي كبدائل.)
             if (effectiveVoiceProvider == "voicetut")
                 listOf("voicetut", "gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
+            // (Build 60: الصوت من غير نت يدوي بس — مش في السلسلة التلقائية؛ لما ميمو
+            // يختاره يدويًا بيتحط الأول، وبعده باقي المزودين بالترتيب الافتراضي كبدائل.)
+            else if (effectiveVoiceProvider == "offline")
+                listOf("offline", "gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
             else
                 listOf("gemini", "edge", "azure", "elevenlabs", "cartesia", "system")
         ) { provider ->
@@ -965,6 +993,8 @@ class GeminiRepository(private val context: Context) {
                 "edge" -> true
                 // (Build 58: VoiceTuT — صفحة تجربة HuggingFace، من غير مفتاح.)
                 "voicetut" -> true
+                // (Build 60: الصوت من غير نت — من غير مفتاح، بس لازم الحزمة متحمّلة.)
+                "offline" -> offlineEnabled && offlinePack.isDownloaded()
                 "azure" -> azureApiKey.isNotBlank()
                 "elevenlabs" -> elevenLabsApiKey.isNotBlank() || elevenLabsApiKey2.isNotBlank()
                 "cartesia" -> cartesiaApiKey.isNotBlank() || cartesiaApiKey2.isNotBlank()
@@ -1131,6 +1161,8 @@ class GeminiRepository(private val context: Context) {
                     // (Build 58: VoiceTuT — صوت مصري من صفحة التجربة، يدوي بس.)
                     // (Build 59: بالصوت المختار من الـ 19، أو افتراضي النوع لو مفيش اختيار.)
                     "voicetut" -> voiceTutTts.speakChunk(chunk, gender, voiceTutSpeaker).also { usage.recordVoiceTutRequest() }
+                    // (Build 60: الصوت من غير نت — Piper على الموبايل، فصحى بلكنة أردنية.)
+                    "offline" -> offlinePack.speak(chunk)
                     "azure" -> {
                         val azureVoice = if (gender == "male") AZURE_EG_MALE_VOICE else AZURE_EG_FEMALE_VOICE
                         speakChunkWithAzure(chunk, azureVoice, azureApiKey, azureRegion, style)

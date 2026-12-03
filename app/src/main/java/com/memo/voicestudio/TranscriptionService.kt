@@ -388,7 +388,9 @@ class TranscriptionService : Service() {
                 // (Build 56: المفتاح التاني لكل مزود.)
                 apiKey2 = settings.apiKey2.trim(),
                 groqApiKey2 = settings.groqApiKey2.trim(),
-                deepgramApiKey2 = settings.deepgramApiKey2.trim()
+                deepgramApiKey2 = settings.deepgramApiKey2.trim(),
+                // (Build 60: حزمة "من غير نت" — بديل أخير للتفريغ لو مفعّلة ومتحمّلة.)
+                offlineEnabled = settings.offlinePackEnabled
             )
             result
                 .onSuccess { text ->
@@ -480,7 +482,9 @@ class TranscriptionService : Service() {
                 cartesiaApiKey2 = settings.cartesiaApiKey2.trim(),
                 groqApiKey = settings.groqApiKey.trim(),
                 groqApiKey2 = settings.groqApiKey2.trim(),
-                openRouterApiKey = settings.openRouterApiKey.trim()
+                openRouterApiKey = settings.openRouterApiKey.trim(),
+                // (Build 60: حزمة "من غير نت" — الصوت اليدوي لو مختار من الإعدادات.)
+                offlineEnabled = settings.offlinePackEnabled
             )
             result
                 .onSuccess { wav ->

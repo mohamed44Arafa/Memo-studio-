@@ -17,8 +17,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +29,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -164,7 +167,11 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
         Spacer(Modifier.height(12.dp))
-        LaunchedEffect(Unit) { viewModel.refreshUsage() }
+        LaunchedEffect(Unit) {
+            viewModel.refreshUsage()
+            // (Build 60: حالة حزمة "من غير نت" — متحمّلة ولا لأ.)
+            viewModel.refreshOfflinePackStatus()
+        }
         key(viewModel.usageVersion) {
             val usage = viewModel.usageStore
             Text("صوت Gemini — النهاردة:", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -515,6 +522,50 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Text("من ocr.space ← مفتاح مجاني — ٢٥ ألف قراءة كل شهر، من غير بطاقة", fontSize = 14.sp)
 
         Spacer(Modifier.height(24.dp))
+        Text("حزمة من غير نت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "تفريغ وصوت بيشتغلوا على موبايلك من غير إنترنت ومن غير ليمت يومي — بعد ما الموديلات تتحمّل مرة واحدة (حوالي 220 ميجا، الأفضل على الواي فاي). الصوت فصحى بلكنة أردنية مش مصري، والتفريغ من غير نت أبطأ وأقل دقة من Gemini.",
+            fontSize = 16.sp
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = viewModel.offlinePackEnabled,
+                onCheckedChange = { viewModel.saveOfflinePackEnabled(it) }
+            )
+            Text(
+                if (viewModel.offlinePackEnabled) "الحزمة شغّالة" else "الحزمة مطفية",
+                fontSize = 16.sp,
+                modifier = Modifier.padding(start = 12.dp)
+            )
+        }
+        if (viewModel.offlinePackEnabled) {
+            Spacer(Modifier.height(12.dp))
+            if (viewModel.offlinePackDownloaded) {
+                Text("الحزمة متحمّلة وجاهزة ✔", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text("التفريغ من غير نت بيشتغل لوحده كبديل أخير لما النت يقطع أو الليمت يخلص. والصوت تقدر تختاره من «مزود الصوت» تحت.", fontSize = 14.sp)
+            } else {
+                if (viewModel.offlineDownloading) {
+                    LinearProgressIndicator(
+                        progress = viewModel.offlineDownloadProgress,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Text(viewModel.offlineDownloadStatus ?: "بنحمّل الحزمة…", fontSize = 16.sp)
+                if (!viewModel.offlineDownloading) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.downloadOfflinePack() },
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) { Text("حمّل الحزمة", fontSize = 16.sp) }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
         Text("اختيار المزوّد يدويًا", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
@@ -621,6 +672,15 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 onClick = { viewModel.saveVoiceProvider("voicetut") },
                 label = { Text("VoiceTuT", fontSize = 16.sp) }
             )
+            // (Build 60: الصوت من غير نت — بيظهر بس لما الحزمة مفعّلة ومتحمّلة.
+            // فصحى بلكنة أردنية، مش مصري.)
+            if (viewModel.isOfflinePackReady()) {
+                FilterChip(
+                    selected = viewModel.effectiveVoiceProvider() == "offline",
+                    onClick = { viewModel.saveVoiceProvider("offline") },
+                    label = { Text("من غير نت (فصحى)", fontSize = 16.sp) }
+                )
+            }
         }
         // (Build 59: اختيار صوت VoiceTuT من الـ 19 صوت — بيظهر لما VoiceTuT يكون المزوّد
         // المختار. اختيار الصوت بيظبط النوع تلقائي (راجل/ست)، زي صوت Gemini.)
