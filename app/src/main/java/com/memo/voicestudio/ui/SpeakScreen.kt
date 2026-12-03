@@ -6,15 +6,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -51,7 +49,6 @@ import java.io.File
 fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val scroll = rememberScrollState()
     var voiceMenuExpanded by remember { mutableStateOf(false) }
     /** خانة الصوت اللي المستخدم أكّد مسحها («امسح؟» — تأكيد من خطوتين). (Build 57) */
     var confirmDeleteAudio by remember { mutableStateOf<String?>(null) }
@@ -152,12 +149,12 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         }
     }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scroll)
             .padding(20.dp)
     ) {
+        item {
         Text("النص ← صوت", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
@@ -240,6 +237,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             }
         }
 
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Text("الصوت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -328,6 +327,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             fontSize = 15.sp
         )
 
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = { viewModel.speak() },
@@ -403,6 +404,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("إيقاف ✕", fontSize = 16.sp) }
         }
 
+        }
+        item {
         if (!viewModel.isSpeaking && !viewModel.isExtracting && viewModel.hasGeneratedSpeech && viewModel.speakText.text.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
@@ -416,6 +419,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             Text(viewModel.speakStatus, fontSize = 16.sp)
         }
 
+        }
+        item {
         // (Build 54: البلوك ده بيظهر كمان لو فيه جزء مولّد بس من غير صوت كامل،
         // عشان زرار التشغيل والشريط يشتغلوا على الجزء المحفوظ.)
         // (Build 57: وبيظهر كمان أثناء التشغيل المباشر — زرار الإيقاف المؤقت
@@ -492,6 +497,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             }
         }
 
+        }
+        item {
         // (Build 55: الصوتيات — الصوت العادي والبودكاست في خانة لكل نوع،
         // توليد واحد ميمسحش التاني. التشغيل من هنا بيخلي الصوت ده الحالي
         // عشان «حمّل الصوت» و«حفظ في التطبيق» يشتغلوا عليه.)
@@ -582,6 +589,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             Text("«حمّل الصوت ⬇» و«حفظ في التطبيق» بيشتغلوا على آخر صوت شغّلته من القائمة.", fontSize = 14.sp)
         }
 
+        }
+        item {
         if (viewModel.apiKey.isBlank()) {
             Spacer(Modifier.height(20.dp))
             Text(
@@ -596,6 +605,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("روح للإعدادات", fontSize = 16.sp) }
         }
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 

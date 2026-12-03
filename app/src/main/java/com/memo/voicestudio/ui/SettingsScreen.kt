@@ -1,7 +1,6 @@
 package com.memo.voicestudio.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,9 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -28,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,31 +42,39 @@ import com.memo.voicestudio.data.VoiceTutTts
 
 @Composable
 fun SettingsScreen(viewModel: MainViewModel) {
-    val scroll = rememberScrollState()
-    var keyInput by remember(viewModel.apiKey) { mutableStateOf(viewModel.apiKey) }
-    var groqInput by remember(viewModel.groqApiKey) { mutableStateOf(viewModel.groqApiKey) }
-    var azureInput by remember(viewModel.azureApiKey) { mutableStateOf(viewModel.azureApiKey) }
-    var regionInput by remember(viewModel.azureRegion) { mutableStateOf(viewModel.azureRegion) }
-    var deepgramInput by remember(viewModel.deepgramApiKey) { mutableStateOf(viewModel.deepgramApiKey) }
-    var elevenLabsInput by remember(viewModel.elevenLabsApiKey) { mutableStateOf(viewModel.elevenLabsApiKey) }
-    var cartesiaInput by remember(viewModel.cartesiaApiKey) { mutableStateOf(viewModel.cartesiaApiKey) }
-    var ocrSpaceInput by remember(viewModel.ocrSpaceApiKey) { mutableStateOf(viewModel.ocrSpaceApiKey) }
+    var keyInput by rememberSaveable(viewModel.apiKey) { mutableStateOf(viewModel.apiKey) }
+    var groqInput by rememberSaveable(viewModel.groqApiKey) { mutableStateOf(viewModel.groqApiKey) }
+    var azureInput by rememberSaveable(viewModel.azureApiKey) { mutableStateOf(viewModel.azureApiKey) }
+    var regionInput by rememberSaveable(viewModel.azureRegion) { mutableStateOf(viewModel.azureRegion) }
+    var deepgramInput by rememberSaveable(viewModel.deepgramApiKey) { mutableStateOf(viewModel.deepgramApiKey) }
+    var elevenLabsInput by rememberSaveable(viewModel.elevenLabsApiKey) { mutableStateOf(viewModel.elevenLabsApiKey) }
+    var cartesiaInput by rememberSaveable(viewModel.cartesiaApiKey) { mutableStateOf(viewModel.cartesiaApiKey) }
+    var ocrSpaceInput by rememberSaveable(viewModel.ocrSpaceApiKey) { mutableStateOf(viewModel.ocrSpaceApiKey) }
     // (Build 56: خانات المفتاح التاني + OpenRouter.)
-    var keyInput2 by remember(viewModel.apiKey2) { mutableStateOf(viewModel.apiKey2) }
-    var groqInput2 by remember(viewModel.groqApiKey2) { mutableStateOf(viewModel.groqApiKey2) }
-    var deepgramInput2 by remember(viewModel.deepgramApiKey2) { mutableStateOf(viewModel.deepgramApiKey2) }
-    var elevenLabsInput2 by remember(viewModel.elevenLabsApiKey2) { mutableStateOf(viewModel.elevenLabsApiKey2) }
-    var cartesiaInput2 by remember(viewModel.cartesiaApiKey2) { mutableStateOf(viewModel.cartesiaApiKey2) }
-    var openRouterInput by remember(viewModel.openRouterApiKey) { mutableStateOf(viewModel.openRouterApiKey) }
+    var keyInput2 by rememberSaveable(viewModel.apiKey2) { mutableStateOf(viewModel.apiKey2) }
+    var groqInput2 by rememberSaveable(viewModel.groqApiKey2) { mutableStateOf(viewModel.groqApiKey2) }
+    var deepgramInput2 by rememberSaveable(viewModel.deepgramApiKey2) { mutableStateOf(viewModel.deepgramApiKey2) }
+    var elevenLabsInput2 by rememberSaveable(viewModel.elevenLabsApiKey2) { mutableStateOf(viewModel.elevenLabsApiKey2) }
+    var cartesiaInput2 by rememberSaveable(viewModel.cartesiaApiKey2) { mutableStateOf(viewModel.cartesiaApiKey2) }
+    var openRouterInput by rememberSaveable(viewModel.openRouterApiKey) { mutableStateOf(viewModel.openRouterApiKey) }
     // (Build 59: قايمة اختيار صوت VoiceTuT — بتتفتح من زرار جنب شريحة VoiceTuT.)
     var voiceTutSpeakerMenuExpanded by remember { mutableStateOf(false) }
 
-    Column(
+    // (LazyColumn — Build 60: ده لازم يكون هنا في مستوى الشاشة مش جوه item،
+    // عشان لو كان جوه item كان هيتنفذ من جديد كل مرة قسم "الاستهلاك" يرجع يبان
+    // على الشاشة بعد السكرول.)
+    LaunchedEffect(Unit) {
+        viewModel.refreshUsage()
+        // (Build 60: حالة حزمة "من غير نت" — متحمّلة ولا لأ.)
+        viewModel.refreshOfflinePackStatus()
+    }
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scroll)
             .padding(20.dp)
     ) {
+        item {
         Text("الإعدادات", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
 
@@ -134,6 +141,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         Text("مفتاح من حساب Google تاني — بيتجرّب لو المفتاح الأول خلّص ليمته.", fontSize = 14.sp)
 
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("إزاي تجيب مفتاح مجاني؟", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -146,6 +155,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
 
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("حدود الباقة المجانية", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -159,6 +170,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         // (Build 54: الاستهلاك — عدّاد محلي لكل مزود جنب الليمت بتاعه،
         // وElevenLabs رصيده الحقيقي من السيرفر. العداد بيحسب اللي بيعدّي
         // من البرنامج بس — مش اللي بتستخدمه برّه البرنامج.)
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("الاستهلاك", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -167,11 +180,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
         Spacer(Modifier.height(12.dp))
-        LaunchedEffect(Unit) {
-            viewModel.refreshUsage()
-            // (Build 60: حالة حزمة "من غير نت" — متحمّلة ولا لأ.)
-            viewModel.refreshOfflinePackStatus()
-        }
         key(viewModel.usageVersion) {
             val usage = viewModel.usageStore
             Text("صوت Gemini — النهاردة:", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -223,6 +231,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
             Text(viewModel.usageResetMessage, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
 
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("مفاتيح احتياطية (للتبديل التلقائي)", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -278,6 +288,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("مجاني ومن غير كارت — من console.groq.com/keys", fontSize = 14.sp)
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح Azure (للصوت)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -321,6 +333,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         }
         Spacer(Modifier.height(8.dp))
         Text("فيه صوت مصري — من Azure، وممكن يطلب كارت.", fontSize = 14.sp)
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح Deepgram (للتفريغ)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -369,6 +383,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من deepgram.com ← Console ← API Keys — رصيد ٢٠٠ دولار مرة واحدة", fontSize = 14.sp)
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح ElevenLabs (للصوت)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -417,6 +433,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من elevenlabs.io — مفتاح API — ١٠ آلاف نقطة كل شهر", fontSize = 14.sp)
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح Cartesia (للصوت)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -465,6 +483,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من cartesia.ai ← Play ← API key — ٢٠ ألف نقطة كل شهر", fontSize = 14.sp)
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         // (Build 56: مفتاح OpenRouter — بديل تالت لكتابة حوار البودكاست لما Gemini وGroq يفشلوا.)
         Text("مفتاح OpenRouter (لحوار البودكاست)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -485,6 +505,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
         Text("من openrouter.ai ← حساب مجاني — الموديلات المجانية 50 طلب في اليوم", fontSize = 14.sp)
+        }
+        item {
         Spacer(Modifier.height(20.dp))
         Text("مفتاح OCR.space (قارئ احتياطي لصور الـ PDF)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -521,6 +543,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Spacer(Modifier.height(8.dp))
         Text("من ocr.space ← مفتاح مجاني — ٢٥ ألف قراءة كل شهر، من غير بطاقة", fontSize = 14.sp)
 
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("حزمة من غير نت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -565,6 +589,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
 
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("اختيار المزوّد يدويًا", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -775,6 +801,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
         Text("تلقائي = يجرب Gemini الأول، ولو فشل يجرب OCR.space. اختار OCR.space لو عايز تبدأ بيه على طول.", fontSize = 14.sp)
 
         // (Build 53: فحص التحديث — بيقارن تاريخ أحدث إصدار على GitHub مع تاريخ النسخة دي.)
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("التحديثات", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -800,6 +828,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
             ) { Text("نزّل التحديث", fontSize = 16.sp) }
         }
 
+        }
+        item {
         Spacer(Modifier.height(24.dp))
         Text("الخصوصية", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -810,6 +840,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             fontSize = 16.sp
         )
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
