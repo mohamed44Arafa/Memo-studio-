@@ -558,8 +558,23 @@ class TranscriptionService : Service() {
         transcribeJob?.cancel()
         speechJob?.cancel()
         if (currentJobKind == JOB_SPEECH) {
-            SpeechStore.update {
-                SpeechState(running = false, kind = currentSpeechKind, status = "اتلغى توليد الصوت")
+            // (Build 73: احفظ الجزء اللي اتولد قبل الإيقاف هنا بنفسك — قبل كده
+            // الحالة اتكتبت فاضية هنا، واستعادة «كمّل» كانت معتمدة على ترتيب
+            // وصول الـ CancellationException، فممكن تضيع وزرار «كمّل» ميظهرش.)
+            val partial = try { GeminiRepository(applicationContext).loadSpeechPartial() } catch (_: Exception) { null }
+            if (partial != null) {
+                SpeechStore.update {
+                    SpeechState(
+                        running = false, kind = currentSpeechKind,
+                        status = "اتوقف — اتولد ${partial.completed} من ${partial.total}، تقدر تكمّل ↻",
+                        hasPartial = true, partialCompleted = partial.completed,
+                        partialTotal = partial.total
+                    )
+                }
+            } else {
+                SpeechStore.update {
+                    SpeechState(running = false, kind = currentSpeechKind, status = "اتلغى توليد الصوت")
+                }
             }
         } else {
             TranscriptionStore.update {

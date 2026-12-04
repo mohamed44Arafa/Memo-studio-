@@ -78,9 +78,12 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
         ActivityResultContracts.GetContent()
     ) { uri -> handlePicked(uri, "audio.mp3") }
 
+    // (Build 73: شريط إيقاف ثابت تحت — زرار «إيقاف ✕» باين على طول أثناء
+    // التفريغ، مش مدفون في آخر شاشة طويلة بتتسكرول.)
+    Column(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
             .verticalScroll(scroll)
             .padding(20.dp),
         verticalArrangement = Arrangement.Top
@@ -189,11 +192,7 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
                 "التفريغ شغال في الخلفية — تقدر تخرج من التطبيق وهيكمّل، وهتلاقي إشعار بالتقدم.",
                 fontSize = 16.sp
             )
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = { viewModel.cancelCurrentJob() },
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) { Text("إيقاف ✕", fontSize = 16.sp) }
+            // (Build 73: زرار «إيقاف ✕» بقى في شريط ثابت تحت الشاشة.)
         }
 
         if (!viewModel.isTranscribing && viewModel.canRetryTranscription()) {
@@ -285,5 +284,13 @@ fun TranscribeScreen(viewModel: MainViewModel, onGoToSpeak: () -> Unit) {
             ) { Text("ابعته للنطق 🔊", fontSize = 18.sp) }
         }
         Spacer(Modifier.height(24.dp))
+    }
+    // (Build 73: شريط إيقاف ثابت — باين على طول أثناء التفريغ.)
+    if (viewModel.isTranscribing) {
+        Button(
+            onClick = { viewModel.cancelCurrentJob() },
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp).height(56.dp)
+        ) { Text("إيقاف ✕", fontSize = 18.sp) }
+    }
     }
 }

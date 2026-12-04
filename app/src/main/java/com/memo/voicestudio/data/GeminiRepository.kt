@@ -2,6 +2,7 @@ package com.memo.voicestudio.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
@@ -541,12 +542,17 @@ class GeminiRepository(private val context: Context) {
     ): String {
         var lastFailure: Exception? = null
         var fromName = ""
+        // (Build 73: لو كل المزودين اللي اتجرّبوا رجّعوا نص فاضي، دي مش مشكلة
+        // مزود واحد — الملف نفسه مفيهوش كلام واضح يتفرّغ (موسيقى مثلاً).)
+        var triedProviders = 0
+        var blankFailures = 0
         for (provider in order) {
             try {
                 if (lastFailure != null) {
                     onStatus(fallbackStatus(lastFailure, fromName, providerDisplayName(provider)))
                 }
                 onProvider?.invoke(provider)
+                triedProviders++
                 return when (provider) {
                     "gemini" -> {
                         onStatus("بنرفع الجزء $segmentIndex من $totalSegments…")
@@ -589,9 +595,13 @@ class GeminiRepository(private val context: Context) {
                 throw e
             } catch (e: Exception) {
                 if (!isFallbackFailure(e)) throw e
+                if (e is ProviderFailureException && e.message?.contains("نص فاضي") == true) blankFailures++
                 lastFailure = e
                 fromName = providerDisplayName(provider)
             }
+        }
+        if (triedProviders > 0 && blankFailures == triedProviders) {
+            throw IllegalStateException("كل المزودين رجّعوا نص فاضي — الملف ده مفيهوش كلام واضح يتفرّغ.")
         }
         throw lastFailure ?: IllegalStateException("مفيش مزود تفريغ متاح.")
     }
@@ -610,6 +620,9 @@ class GeminiRepository(private val context: Context) {
                 if (attempt >= 2) throw e
                 delay(65_000)
             } catch (e: ProviderFailureException) {
+                // (Build 73: النص الفاضي مش خطأ عابر — إعادة المحاولة بعد 65 ثانية
+                // هترجّع فاضي تاني، فبنطلع فورًا عشان السلسلة تكمّل مع البديل.)
+                if (e.message?.contains("نص فاضي") == true) throw e
                 if (attempt >= 2) throw e
                 delay(65_000)
             }
@@ -641,7 +654,10 @@ class GeminiRepository(private val context: Context) {
             ?.mapNotNull { it.text }
             ?.joinToString("") ?: ""
         if (text.isBlank()) {
-            throw IllegalStateException("الخدمة رجّعت نص فاضي — جرّب تاني أو قسّم الملف.")
+            // (Build 73: النص الفاضي فشل يستاهل التبديل — Gemini بيرجّع فاضي
+            // على التلاوة الملحّنة مثلاً، فلازم السلسلة تكمّل مع Groq وDeepgram
+            // بدل ما التفريغ يموت على أول مزوّد.)
+            throw ProviderFailureException("Gemini رجّع نص فاضي")
         }
         // (Build 54: الاستهلاك — طلب تفريغ ناجح واحد (حتى إعادة المحاولة بتتعدّ،
         // دي طلبات حقيقية على الليمت اليومي).)
@@ -906,6 +922,27 @@ class GeminiRepository(private val context: Context) {
         }
     }
 
+    /** (Build 73: فاصل Gemini بس — المجاني بيسمح بـ 3 طلبات في الدقيقة،
+     *  فبنستنى لحد ما يعدّي 20 ثانية من بداية طلب Gemini ده. باقي المزودين
+     *  (Edge وVoiceTuT وElevenLabs وCartesia والنظام) ملهومش الليمت ده،
+     *  فمفيش داعي نستنى بعدهم — قبل كده التأخير كان بيتفرض بعد كل مقطع
+     *  أيًا كان المزود، فالنص القصير كان بياخد 20 ثانية على الفاضي.) */
+    private suspend fun paceForGeminiLimit(chunkStartMs: Long) {
+        val remaining = 20_000 - (SystemClock.elapsedRealtime() - chunkStartMs)
+        if (remaining > 0) delay(remaining)
+    }
+
+    /** (Build 73: الوقت المنقضي + تقدير للباقي — عشان البطء يبان على الشاشة
+     *  بدل رقم ثابت «المقطع 0 من 3» يفضل واقف من غير أي حركة.) */
+    private fun generationEtaText(done: Int, total: Int, startMs: Long): String {
+        val now = SystemClock.elapsedRealtime()
+        val elapsedSec = ((now - startMs) / 1000).toInt()
+        if (done <= 0 || total <= done) return "مرّت $elapsedSec ث"
+        val avgMs = (now - startMs) / done
+        val remainSec = (avgMs * (total - done) / 1000).toInt()
+        return "مرّت $elapsedSec ث — باقي حوالي $remainSec ث"
+    }
+
     suspend fun synthesize(
         text: String,
         voiceName: String,
@@ -1027,19 +1064,24 @@ class GeminiRepository(private val context: Context) {
             val remaining = if (startIndex > 0) chunks.subList(startIndex, chunks.size) else chunks
             val pcmAcc = ByteArrayOutputStream()
             if (startIndex > 0) loadSpeechPartialPcm()?.let { pcmAcc.write(it) }
-            // (Build 52: المقاطع بتتولد واحد ورا التاني بفاصل 20 ثانية — Gemini المجاني
+            // (Build 52: المقاطع بتتولد واحد ورا التاني — Gemini المجاني
             // بيسمح بـ 3 طلبات بس في الدقيقة، فـ 3 مقاطع مع بعض كانوا بيخلّصوا الليمت
             // والنص الكبير يفشل. أبطأ، بس النص الطويل بقى يكمّل للآخر.)
+            // (Build 73: فاصل الـ 20 ثانية بقى لـ Gemini بس — شوف paceForGeminiLimit.)
             onStatus("بنولّد الصوت… ${chunks.size} أجزاء")
             onProgress?.invoke("audio", startIndex, chunks.size)
             val completed = AtomicInteger(startIndex)
+            val genStartMs = SystemClock.elapsedRealtime()
+            var lastChunkProvider = ""
             runParallelOrdered(remaining, 1) { chunk ->
                 // حالة حية مع كل مقطع بيبدأ — عشان الشاشة توري حركة مش رقم ثابت.
-                onStatus("بنولّد الصوت… خلص ${completed.get()} من ${chunks.size}")
+                onStatus("بنولّد الصوت… خلص ${completed.get()} من ${chunks.size} (${generationEtaText(completed.get(), chunks.size, genStartMs)})")
+                val chunkStartMs = SystemClock.elapsedRealtime()
                 val bytes = speakChunkWithChain(
                     chunk, voiceName, languageCode, style,
                     apiKey, azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey, gender,
-                    liveOrder.get(), onStatus, onProvider, liveOnProviderSuccess,
+                    liveOrder.get(), onStatus, onProvider,
+                    { p -> lastChunkProvider = p; liveOnProviderSuccess(p) },
                     // (Build 56: المفتاح التاني لكل مزود.)
                     apiKey2 = apiKey2,
                     elevenLabsApiKey2 = elevenLabsApiKey2,
@@ -1059,7 +1101,9 @@ class GeminiRepository(private val context: Context) {
                         ),
                         bytes
                     )
-                    delay(20_000)
+                    // (Build 73: استنى 20 ثانية بس لو المقطع ده اتولد بـ Gemini —
+                    // باقي المزودين يكمّلوا على طول من غير انتظار.)
+                    if (lastChunkProvider == "gemini") paceForGeminiLimit(chunkStartMs)
                 }
                 bytes
             }
@@ -1215,18 +1259,23 @@ class GeminiRepository(private val context: Context) {
             val remaining = if (startIndex > 0) chunks.subList(startIndex, chunks.size) else chunks
             val pcmAcc = ByteArrayOutputStream()
             if (startIndex > 0) loadSpeechPartialPcm()?.let { pcmAcc.write(it) }
-            // (Build 52: مقاطع البودكاست بتتولد واحد ورا التاني بفاصل 20 ثانية — نفس سبب التوليد العادي:
+            // (Build 52: مقاطع البودكاست بتتولد واحد ورا التاني — نفس سبب التوليد العادي:
             // Gemini المجاني بيسمح بـ 3 طلبات بس في الدقيقة.)
+            // (Build 73: فاصل الـ 20 ثانية بقى لـ Gemini بس — شوف paceForGeminiLimit.)
             onStatus("بنولّد صوت البودكاست… ${chunks.size} أجزاء")
             onProgress?.invoke("audio", startIndex, chunks.size)
             val completed = AtomicInteger(startIndex)
+            val genStartMs = SystemClock.elapsedRealtime()
+            var lastChunkProvider = ""
             runParallelOrdered(remaining, 1) { chunk ->
                 // حالة حية مع كل مقطع بيبدأ — عشان الشاشة توري حركة مش رقم ثابت.
-                onStatus("بنولّد صوت البودكاست… خلص ${completed.get()} من ${chunks.size}")
+                onStatus("بنولّد صوت البودكاست… خلص ${completed.get()} من ${chunks.size} (${generationEtaText(completed.get(), chunks.size, genStartMs)})")
+                val chunkStartMs = SystemClock.elapsedRealtime()
                 val bytes = speakPodcastChunkWithChain(
                     chunk, languageCode, apiKey,
                     azureApiKey, azureRegion, elevenLabsApiKey, cartesiaApiKey,
                     voiceOrder, onStatus, onProvider,
+                    onProviderSuccess = { p -> lastChunkProvider = p },
                     // (Build 56: المفتاح التاني لكل مزود.)
                     apiKey2 = apiKey2,
                     elevenLabsApiKey2 = elevenLabsApiKey2,
@@ -1244,7 +1293,9 @@ class GeminiRepository(private val context: Context) {
                         ),
                         bytes
                     )
-                    delay(20_000)
+                    // (Build 73: استنى 20 ثانية بس لو المقطع ده اتولد بـ Gemini —
+                    // باقي المزودين يكمّلوا على طول من غير انتظار.)
+                    if (lastChunkProvider == "gemini") paceForGeminiLimit(chunkStartMs)
                 }
                 bytes
             }
@@ -1282,6 +1333,9 @@ class GeminiRepository(private val context: Context) {
         order: List<String>,
         onStatus: (String) -> Unit,
         onProvider: ((String) -> Unit)? = null,
+        // (Build 73: المزود اللي نجح في المقطع — عشان فاصل الـ 20 ثانية
+        // يتفرض لـ Gemini بس، زي التوليد العادي.)
+        onProviderSuccess: ((String) -> Unit)? = null,
         // (Build 56: المفتاح التاني لكل مزود.)
         apiKey2: String = "",
         elevenLabsApiKey2: String = "",
@@ -1297,7 +1351,7 @@ class GeminiRepository(private val context: Context) {
                     onStatus(fallbackStatus(lastFailure, fromName, providerDisplayName(provider)))
                 }
                 onProvider?.invoke(provider)
-                return when (provider) {
+                val bytes = when (provider) {
                     "gemini" -> {
                         // (Build 53: نفس الـ 4 موديلات زي الصوت العادي — شوف التعليق هناك.)
                         // (Build 56: وبعد موديلات المفتاح الأول، موديلات المفتاح التاني.)
@@ -1319,6 +1373,8 @@ class GeminiRepository(private val context: Context) {
                     "system" -> speakChunkWithSystem(chunk, languageCode)
                     else -> continue
                 }
+                onProviderSuccess?.invoke(provider)
+                return bytes
             } catch (e: Exception) {
                 if (!isFallbackFailure(e)) throw e
                 lastFailure = e
@@ -1609,7 +1665,8 @@ class GeminiRepository(private val context: Context) {
                 }
                 val parsed = gson.fromJson(resp.body?.string(), GroqTranscriptionResponse::class.java)
                 val text = parsed.text?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: throw IllegalStateException("Groq رجّع نص فاضي")
+                    // (Build 73: النص الفاضي فشل يستاهل التبديل للمزوّد اللي بعده.)
+                    ?: throw ProviderFailureException("Groq رجّع نص فاضي")
                 // (Build 54: الاستهلاك — ثواني الصوت اللي اتبعتت فعلاً لـ Groq
                 // (الليمت 8 ساعات/يوم). لو مدة الملف مش معروفة بترجع 0 ومبتتعدّش.)
                 usage.recordGroqSeconds(AudioUtils.getDurationMs(file) / 1000)
@@ -1640,7 +1697,8 @@ class GeminiRepository(private val context: Context) {
                 val parsed = gson.fromJson(resp.body?.string(), DeepgramTranscriptionResponse::class.java)
                 val text = parsed.results?.channels?.firstOrNull()?.alternatives?.firstOrNull()?.transcript?.trim()
                     ?.takeIf { it.isNotEmpty() }
-                    ?: throw IllegalStateException("Deepgram رجّع نص فاضي")
+                    // (Build 73: النص الفاضي فشل يستاهل التبديل للمزوّد اللي بعده.)
+                    ?: throw ProviderFailureException("Deepgram رجّع نص فاضي")
                 // (Build 54: الاستهلاك — طلب تفريغ ناجح واحد (الرصيد 200 دولار مرة واحدة).)
                 usage.recordDeepgramRequest()
                 text

@@ -152,9 +152,12 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         }
     }
 
+    // (Build 73: شريط إيقاف ثابت تحت — زرار «إيقاف ✕» باين على طول أثناء
+    // التوليد/الاستخراج، مش مدفون في آخر شاشة طويلة بتتسكرول.)
+    Column(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
             .verticalScroll(scroll)
             .padding(20.dp)
     ) {
@@ -396,11 +399,8 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
                     fontSize = 14.sp
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = { viewModel.cancelCurrentJob() },
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) { Text("إيقاف ✕", fontSize = 16.sp) }
+            // (Build 73: زرار «إيقاف ✕» بقى في شريط ثابت تحت الشاشة —
+            // كان هنا في آخر الشاشة ولازم تسكرول عشان تلاقيه.)
         }
 
         if (!viewModel.isSpeaking && !viewModel.isExtracting && viewModel.hasGeneratedSpeech && viewModel.speakText.text.isNotBlank()) {
@@ -596,6 +596,15 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
             ) { Text("روح للإعدادات", fontSize = 16.sp) }
         }
         Spacer(Modifier.height(24.dp))
+    }
+    // (Build 73: شريط إيقاف ثابت — باين على طول أثناء التوليد أو الاستخراج،
+    // حتى لو الشاشة طويلة ومتسكرول لتحت.)
+    if (viewModel.isSpeaking || viewModel.isExtracting) {
+        Button(
+            onClick = { viewModel.cancelCurrentJob() },
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp).height(56.dp)
+        ) { Text("إيقاف ✕", fontSize = 18.sp) }
+    }
     }
 }
 
