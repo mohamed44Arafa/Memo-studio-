@@ -1661,6 +1661,15 @@ class GeminiRepository(private val context: Context) {
                 if (resp.code == 429) throw RateLimitException()
                 if (resp.code == 503) throw ServiceOverloadedException()
                 if (!resp.isSuccessful) {
+                    // (Build 74: Groq ورا Cloudflare بيرفض الاتصال نفسه (403 "Access denied.
+                    // Please check your network settings.") لما عنوان الـ IP بتاع الشبكة
+                    // (داتا الموبايل خصوصًا) يبقى متعلّم عليه — ده حظر شبكة مش مفتاح غلط
+                    // (المفتاح الغلط بيطلع 401) ولا مشكلة في الملف. 403 هنا فشل يستاهل
+                    // التبديل لـ Deepgram (سيرفر تاني خالص) بدل ما يوقف السلسلة.
+                    // التغيير ده لـ Groq بس — لباقي المزودين 403 ممكن تعني مفتاح غلط.)
+                    if (resp.code == 403) throw ProviderFailureException(
+                        "Groq رفض الاتصال من الشبكة دي دلوقتي — دي مشكلة في الشبكة مش في المفتاح ولا في الملف (المفتاح الغلط بيطلع 401). جرّب الواي فاي أو الداتا."
+                    )
                     throwServiceError("خطأ من Groq", resp.code, okHttpErrorDetail(resp))
                 }
                 val parsed = gson.fromJson(resp.body?.string(), GroqTranscriptionResponse::class.java)
