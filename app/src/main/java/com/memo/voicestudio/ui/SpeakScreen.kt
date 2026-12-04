@@ -312,7 +312,7 @@ fun SpeakScreen(viewModel: MainViewModel, onGoToSettings: () -> Unit) {
         ) {
             for ((voice, desc) in GeminiRepository.ALL_VOICES) {
                 DropdownMenuItem(
-                    text = { Text("$voice — $desc", fontSize = 16.sp) },
+                    text = { Text("$voice — $desc — ${GeminiRepository.voiceGenderArabic(voice)}", fontSize = 16.sp) },
                     onClick = {
                         viewModel.saveVoiceName(voice)
                         voiceMenuExpanded = false

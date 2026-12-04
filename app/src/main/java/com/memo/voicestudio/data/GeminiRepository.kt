@@ -81,10 +81,13 @@ fun keysFor(key1: String, key2: String): List<String> =
  *   السلسلة تكمّل مع باقي المزودين بنفس الترتيب الافتراضي.
  *
  * الأصوات (أسماء رسمية موثّقة من Google، 30 صوتًا جاهزًا):
- * Google لا تصنّف الأصوات رسميًا لرجل/امرأة، فالتقسيم هنا حسب الوصف
- * الموثّق لكل صوت: نسائي Kore/Aoede/Leda/Zephyr/Sulafat،
- * رجالي Charon/Fenrir/Puck/Orus/Gacrux. والمستخدم يقدر يختار أي صوت
- * من القائمة الكاملة من واجهة التطبيق.
+ * Google بتنشر نوع كل صوت (راجل/ست) في جدول الأصوات الرسمي،
+ * والتقسيم هنا مكتمل حسبه: نسائي Achernar/Aoede/Autonoe/Callirrhoe/
+ * Despina/Erinome/Gacrux/Kore/Laomedeia/Leda/Pulcherrima/Sulafat/
+ * Vindemiatrix/Zephyr (14)، رجالي Achird/Algenib/Algieba/Alnilam/
+ * Charon/Enceladus/Fenrir/Iapetus/Orus/Puck/Rasalgethi/Sadachbia/
+ * Sadaltager/Schedar/Umbriel/Zubenelgenubi (16). والمستخدم يقدر يختار
+ * أي صوت من القائمة الكاملة من واجهة التطبيق.
  */
 class GeminiRepository(private val context: Context) {
 
@@ -254,8 +257,26 @@ class GeminiRepository(private val context: Context) {
             "Sadaltager" to "مثقف وواثق"
         )
 
-        val FEMALE_VOICES = listOf("Kore", "Aoede", "Leda", "Zephyr", "Sulafat")
-        val MALE_VOICES = listOf("Charon", "Fenrir", "Puck", "Orus", "Gacrux")
+        // (Build 75: تصنيف النوع مكتمل لكل الأصوات الـ 30 حسب جدول Google
+        // الرسمي للأصوات — 14 ست / 16 راجل. قبل كده القايمة كانت 5+5 بس،
+        // فأصوات زي Callirrhoe كانت بتتختار والنوع يفضل غلط.)
+        val FEMALE_VOICES = listOf(
+            "Achernar", "Aoede", "Autonoe", "Callirrhoe", "Despina", "Erinome",
+            "Gacrux", "Kore", "Laomedeia", "Leda", "Pulcherrima", "Sulafat",
+            "Vindemiatrix", "Zephyr"
+        )
+        val MALE_VOICES = listOf(
+            "Achird", "Algenib", "Algieba", "Alnilam", "Charon", "Enceladus",
+            "Fenrir", "Iapetus", "Orus", "Puck", "Rasalgethi", "Sadachbia",
+            "Sadaltager", "Schedar", "Umbriel", "Zubenelgenubi"
+        )
+
+        /** نوع الصوت بالعربي للعرض في القايمة ("ست" / "راجل") — (Build 75) */
+        fun voiceGenderArabic(voice: String): String = when (voice) {
+            in FEMALE_VOICES -> "ست"
+            in MALE_VOICES -> "راجل"
+            else -> ""
+        }
     }
 
     // ---------------- اختبار المفتاح ----------------
